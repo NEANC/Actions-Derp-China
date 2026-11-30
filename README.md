@@ -269,14 +269,14 @@ location ^~ / {
 				"RegionName": "AliYunderp", // 在 tailscale netcheck 显示的全名，支持中文
 				"Nodes": [
 					{
-						"Name": "AliYunderp",                // 节点名称，不建议使用中文，没找到对应显示
-						"RegionID": 910,                    // 必须和上面的 RegionID 一致
-						"HostName": "derp.example.com",    // 替换为你的域名
-						"DERPPort": 443,                  // DERP 服务端口；使用反代到443可无视
-						"STUNPort": 3478,                // STUN 端口，与 .env 中配置一致
-						"IPv4": "192.168.1.1",          // VPS公网IP地址，可不配置
-						"IPv6": "2001:db8::1",         // VPS公网IPv6地址，可不配置
-						// "InsecureForTests": true,  // 客户端不校验证书
+					 "Name": "AliYunderp",                // 节点名称，不建议使用中文，没找到对应显示
+					 "RegionID": 910,                    // 必须和上面的 RegionID 一致
+					 "HostName": "derp.example.com",    // 替换为你的域名
+					 "DERPPort": 443,                  // DERP 服务端口；使用反代到443可无视
+					 "STUNPort": 3478,                // STUN 端口，与 .env 中配置一致
+					 "IPv4": "192.168.1.1",          // VPS公网IP地址，可不配置
+					 "IPv6": "2001:db8::1",         // VPS公网IPv6地址，可不配置
+					 // "InsecureForTests": true,  // 客户端不校验证书
 					},
 				],
 			},
@@ -287,13 +287,13 @@ location ^~ / {
 				"RegionName": "TXderp",
 				"Nodes": [
 					{
-						"Name": "TXderp",
-						"RegionID": 920,
-						"HostName": "derp.example.com",
-						"DERPPort": 443,
-						"STUNPort": 3478,
-						"IPv4": "192.168.1.1",
-						"IPv6": "2001:db8::1",
+					 "Name": "TXderp",
+					 "RegionID": 920,
+					 "HostName": "derp.example.com",
+					 "DERPPort": 443,
+					 "STUNPort": 3478,
+					 "IPv4": "192.168.1.1",
+					 "IPv6": "2001:db8::1",
 					},
 				],
 			},
@@ -301,7 +301,7 @@ location ^~ / {
 	},
 
 // 下方配置不变
-
+}
 ```
 
 ### 6. 验证配置
