@@ -1,43 +1,65 @@
-# ---- STAGE 1: The Builder ----
-FROM golang:latest AS builder
+# syntax=docker/dockerfile:1
+# 本地构建默认固定版本。CI 从官方 stable 索引传入同一版本与目标架构的 SHA-256。
+ARG DERP_VERSION=v1.106.5
 
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS build-base
+ARG DERP_VERSION
+ARG TARGETARCH
 WORKDIR /src
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN case "$TARGETARCH" in amd64|arm64) ;; *) echo "Unsupported architecture: $TARGETARCH" >&2; exit 1 ;; esac \
+    && [[ "$DERP_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
-# 配置 版本号 环境变量，方便构建时指定版本：docker build --build-arg DERP_VERSION=vx.x.x
-ARG DERP_VERSION=latest
-# 下载 derper 的源代码
-RUN go mod init builder && \
-    go get tailscale.com/cmd/derper@${DERP_VERSION}
+# 仅 Derper 从源码构建，确认 Go 实际解析出的模块版本与静态包一致。
+FROM build-base AS builder
+ENV GOTOOLCHAIN=local
+RUN go mod init builder \
+    && go get "tailscale.com/cmd/derper@${DERP_VERSION}" \
+    && test "$(go list -m -f '{{.Version}}' tailscale.com)" = "$DERP_VERSION" \
+    && CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH" \
+       go build -trimpath -ldflags="-s -w" -o /derper tailscale.com/cmd/derper
 
-# 使用 CGO_ENABLED=0 来构建一个完全静态链接的二进制文件
-# 这个文件不依赖任何外部库，可以在任何 Linux 内核上运行，包括 Alpine
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /derper tailscale.com/cmd/derper
+# 下载和解包只在构建阶段进行。未提供校验值时读取同一归档的官方 .sha256。
+FROM build-base AS static
+ARG TAILSCALE_SHA256
+RUN <<'EOF'
+set -eu
+base="tailscale_${DERP_VERSION#v}_${TARGETARCH}"
+url="https://pkgs.tailscale.com/stable/$base.tgz"
+# 从官方包站下载，重试连接和服务端的短暂故障。
+fetch() {
+    curl -fsSL --proto '=https' --proto-redir '=https' \
+        --connect-timeout 10 --max-time 120 --retry 2 --retry-delay 5 "$@"
+}
+sha="${TAILSCALE_SHA256:-}"
+if [ -z "$sha" ]; then
+    sha=$(fetch "$url.sha256")
+fi
+[[ "$sha" =~ ^[0-9a-f]{64}$ ]]
+fetch -o package.tgz "$url"
+printf '%s  package.tgz\n' "$sha" | sha256sum -c -
 
+# 只接受两个指定的普通文件，直接输出到固定路径，忽略 systemd 等其他成员。
+for bin in tailscale tailscaled; do
+    member=$(tar -tvzf package.tgz "$base/$bin")
+    [[ "$member" == -* && "$member" != *$'\n'* ]]
+    tar -xOzf package.tgz "$base/$bin" > "/$bin"
+    test -s "/$bin"
+done
+EOF
 
-# ---- STAGE 2: The Final Image ----
-FROM debian:bookworm-slim
+FROM alpine:3.24
+ARG DERP_VERSION
+LABEL org.opencontainers.image.version="$DERP_VERSION"
+# 使用该 Alpine 稳定分支的维护版本，避免依赖已从仓库轮换掉的修订号。
+# hadolint ignore=DL3018
+RUN apk add --no-cache ca-certificates iptables iproute2-minimal \
+    && mkdir -p /var/lib/tailscale /var/run/tailscale
 
-# 安装运行时依赖
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    iptables ca-certificates curl \
-    && curl -fsSL https://pkgs.tailscale.com/stable/debian/bookworm.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
-    && curl -fsSL https://pkgs.tailscale.com/stable/debian/bookworm.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list \
-    && apt-get update && apt-get install -y --no-install-recommends tailscale \
-    && apt-mark manual iptables ca-certificates tailscale \
-    && apt-get purge -y --auto-remove curl \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
-
-# 从 builder 阶段复制我们编译好的、可独立运行的静态二进制文件
+COPY --from=static --chmod=755 /tailscale /usr/bin/tailscale
+COPY --from=static --chmod=755 /tailscaled /usr/sbin/tailscaled
 COPY --from=builder /derper /usr/local/bin/derper
+COPY --chmod=755 init.sh /init.sh
 
-# 复制初始化脚本并设置执行权限
-COPY init.sh /init.sh
-RUN chmod +x /init.sh
-
-# 暴露端口
-EXPOSE 444/tcp
-EXPOSE 3478/udp
-
-# 设置入口点
+EXPOSE 444/tcp 3478/udp
 ENTRYPOINT ["/init.sh"]
