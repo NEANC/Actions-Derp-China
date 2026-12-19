@@ -84,9 +84,7 @@ tailscale up --auth-key="你的key"
 > 若需要使用 `ghcr.io/neanc/derpin-china:latest`，请自行修改。
 
 > [!IMPORTANT]
-> 本教程不使用 `lansepeach/Derp-China-new` 镜像内的 Tailscale；  
-> 此镜像内的 Tailscale 受限于 Alpine，无法实时追踪最新版本，  
-> 若无法更新可能会在后续的维护中会出问题。
+> 本教程默认通过宿主机的 Tailscale 接入。外部项目镜像中的 Tailscale 版本取决于它的构建来源。
 
 ```bash
 # 拉取仓库
