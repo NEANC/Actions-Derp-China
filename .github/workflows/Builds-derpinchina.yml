@@ -56,7 +56,9 @@ jobs:
           fi
           {
             echo "IMAGE=ghcr.io/${REPO_OWNER,,}/derpin-china"
+            echo "UPSTREAM=ghcr.io/${REPO_OWNER,,}/lansepeach/derpin-china-new"
             echo "FINAL_TAG=$tag"
+            echo "CANDIDATE=$RUNNER_TEMP/candidate"
           } >> "$GITHUB_ENV"
 
       - name: Login to GHCR
@@ -100,23 +102,28 @@ jobs:
         timeout-minutes: 2
         run: bash .github/scripts/verify-image.sh "$LOCAL_IMAGE" "$TAILSCALE_VERSION"
 
-      - name: Tag verified image
-        if: env.CAN_PUBLISH == 'true' && env.IMAGE_EXISTS == 'false' && steps.verify.outcome == 'success'
+      # 只压缩一次，摘要和两次推送均使用这份单平台 manifest。
+      - name: Compare image layers before publishing
+        id: compare
+        if: steps.verify.outcome == 'success'
         run: |
-          docker tag "$LOCAL_IMAGE" "$IMAGE:$FINAL_TAG"
-          if [[ "$EVENT_NAME" != pull_request ]]; then
-            docker tag "$LOCAL_IMAGE" "$IMAGE:latest"
-          fi
+          set -euo pipefail
+          skopeo copy --dest-compress --dest-compress-format gzip --dest-compress-level 6 \
+            "docker-daemon:$LOCAL_IMAGE" "dir:$CANDIDATE"
+          test "$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")" = \
+            "$(jq -er '.config.digest' "$CANDIDATE/manifest.json")"
+          bash .github/scripts/compare-images.sh "$CANDIDATE" "$ARCH" \
+            "$IMAGE:latest" "$UPSTREAM:latest" > "$RUNNER_TEMP/comparison.md"
 
       - name: Push version tag
         id: push_version
-        if: env.CAN_PUBLISH == 'true' && env.IMAGE_EXISTS == 'false' && steps.verify.outcome == 'success'
-        run: docker push "$IMAGE:$FINAL_TAG"
+        if: env.CAN_PUBLISH == 'true' && env.IMAGE_EXISTS == 'false' && steps.compare.outcome == 'success'
+        run: skopeo copy --preserve-digests "dir:$CANDIDATE" "docker://$IMAGE:$FINAL_TAG"
 
       - name: Push latest tag
         id: push_latest
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.push_version.outcome == 'success'
-        run: docker push "$IMAGE:latest"
+        run: skopeo copy --preserve-digests "dir:$CANDIDATE" "docker://$IMAGE:latest"
 
       - name: Logout from GHCR
         if: always() && steps.login.outcome == 'success'
@@ -130,6 +137,7 @@ jobs:
           DAEMON_VERSION: ${{ steps.verify.outputs.tailscaled }}
           DERP_VERSION: ${{ steps.verify.outputs.derper }}
           VERIFY: ${{ steps.verify.outcome }}
+          COMPARE: ${{ steps.compare.outcome }}
           PUSH_VERSION: ${{ steps.push_version.outcome }}
           PUSH_LATEST: ${{ steps.push_latest.outcome }}
           COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -152,5 +160,8 @@ jobs:
             printf '\n### 组件与离线 LocalAPI · %s\n\n' "$VERIFY"
             printf '| 目标版本 | tailscale | tailscaled | derper |\n| --- | --- | --- | --- |\n'
             printf '| %s | %s | %s | %s |\n\n' "${TAILSCALE_VERSION:-未解析}" "${TS_VERSION:-未检测}" "${DAEMON_VERSION:-未检测}" "${DERP_VERSION:-未检测}"
+            if [[ "$COMPARE" == success ]]; then
+              cat "$RUNNER_TEMP/comparison.md"
+            fi
             printf '\n[查看运行详情](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
           } >> "$GITHUB_STEP_SUMMARY"
