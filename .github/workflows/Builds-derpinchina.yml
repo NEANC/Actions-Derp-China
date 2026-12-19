@@ -94,57 +94,11 @@ jobs:
             --build-arg "TAILSCALE_SHA256=$TAILSCALE_SHA256" \
             --tag "$LOCAL_IMAGE" .
 
-      # 启动临时容器，验证镜像内 Tailscale 和 Derper 均匹配预期版本。
-      - name: Verify Tailscale and Derper Versions in Image
+      - name: Verify CLI, daemon, Derper and offline LocalAPI
         id: verify
         if: steps.build.outcome == 'success'
-        run: |
-          set -euo pipefail
-          CONTAINER_NAME="verify-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
-          # 退出时强制删除验证容器，收到中断或终止信号时以对应状态退出。
-          trap 'docker rm -f "$CONTAINER_NAME" >/dev/null' EXIT
-          trap 'exit 130' INT
-          trap 'exit 143' TERM
-          # 覆盖入口并短暂保持容器运行，以便执行版本查询命令。
-          docker run -d --rm --name "$CONTAINER_NAME" --entrypoint sh "$LOCAL_IMAGE" -c 'sleep 300' >/dev/null
-          # 提取 Tailscale 输出首行并去除可选 v 前缀，校验格式及版本一致性。
-          if ! TS_OUTPUT=$(docker exec "$CONTAINER_NAME" tailscale --version 2>&1); then
-            echo 'TS_VERSION=获取失败' >> "$GITHUB_ENV"
-            printf '::error::Tailscale 版本查询失败：预期 %s；实际 %s\n' "$TAILSCALE_VERSION" "${TS_OUTPUT:-<空>}" >&2
-            exit 1
-          fi
-          printf '%s\n' "$TS_OUTPUT"
-          TS_VERSION=${TS_OUTPUT%%$'\n'*}
-          TS_VERSION=${TS_VERSION#v}
-          if [[ ! "$TS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo 'TS_VERSION=获取失败' >> "$GITHUB_ENV"
-            printf '::error::Tailscale 版本格式错误：预期 %s（x.y.z）；实际 %s\n' "$TAILSCALE_VERSION" "${TS_OUTPUT:-<空>}" >&2
-            exit 1
-          fi
-          echo "TS_VERSION=$TS_VERSION" >> "$GITHUB_ENV"
-          if [[ "$TS_VERSION" != "$TAILSCALE_VERSION" ]]; then
-            printf '::error::Tailscale 版本不一致：预期 %s；实际 %s\n' "$TAILSCALE_VERSION" "$TS_VERSION" >&2
-            exit 1
-          fi
-          # 对 Derper 执行相同校验，并保存实际版本用于构建摘要。
-          if ! DERP_OUTPUT=$(docker exec "$CONTAINER_NAME" derper --version 2>&1); then
-            printf '%s\n' "$DERP_OUTPUT"
-            echo 'DERP_VERSION=获取失败' >> "$GITHUB_ENV"
-            printf '::error::Derper 版本查询失败：预期 %s；实际 %s\n' "$TAILSCALE_VERSION" "${DERP_OUTPUT:-<空>}" >&2
-            exit 1
-          fi
-          printf '%s\n' "$DERP_OUTPUT"
-          if [[ ! "$DERP_OUTPUT" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)(-[a-zA-Z0-9.-]+)?$ ]]; then
-            echo 'DERP_VERSION=获取失败' >> "$GITHUB_ENV"
-            printf '::error::Derper 版本格式错误：预期 %s（可选 v 前缀及非空字母数字点横线后缀）；实际 %s\n' "$TAILSCALE_VERSION" "${DERP_OUTPUT:-<空>}" >&2
-            exit 1
-          fi
-          DERP_VERSION=${BASH_REMATCH[1]}
-          echo "DERP_VERSION=$DERP_VERSION" >> "$GITHUB_ENV"
-          if [[ "$DERP_VERSION" != "$TAILSCALE_VERSION" ]]; then
-            printf '::error::Derper 版本不一致：预期 %s；实际 %s\n' "$TAILSCALE_VERSION" "$DERP_VERSION" >&2
-            exit 1
-          fi
+        timeout-minutes: 2
+        run: bash .github/scripts/verify-image.sh "$LOCAL_IMAGE" "$TAILSCALE_VERSION"
 
       - name: Tag verified image
         if: env.CAN_PUBLISH == 'true' && env.IMAGE_EXISTS == 'false' && steps.verify.outcome == 'success'
@@ -172,6 +126,9 @@ jobs:
         if: always()
         env:
           STATUS: ${{ job.status }}
+          TS_VERSION: ${{ steps.verify.outputs.tailscale }}
+          DAEMON_VERSION: ${{ steps.verify.outputs.tailscaled }}
+          DERP_VERSION: ${{ steps.verify.outputs.derper }}
           VERIFY: ${{ steps.verify.outcome }}
           PUSH_VERSION: ${{ steps.push_version.outcome }}
           PUSH_LATEST: ${{ steps.push_latest.outcome }}
@@ -192,8 +149,8 @@ jobs:
             if [[ "$PUSH_LATEST" == success ]]; then
               printf -- '- 已发布 %s:latest\n' "$IMAGE"
             fi
-            printf '\n### 组件版本 · %s\n\n' "$VERIFY"
-            printf '| 目标版本 | tailscale | derper |\n| --- | --- | --- |\n'
-            printf '| %s | %s | %s |\n\n' "${TAILSCALE_VERSION:-未解析}" "${TS_VERSION:-未检测}" "${DERP_VERSION:-未检测}"
+            printf '\n### 组件与离线 LocalAPI · %s\n\n' "$VERIFY"
+            printf '| 目标版本 | tailscale | tailscaled | derper |\n| --- | --- | --- | --- |\n'
+            printf '| %s | %s | %s | %s |\n\n' "${TAILSCALE_VERSION:-未解析}" "${TS_VERSION:-未检测}" "${DAEMON_VERSION:-未检测}" "${DERP_VERSION:-未检测}"
             printf '\n[查看运行详情](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
           } >> "$GITHUB_STEP_SUMMARY"
