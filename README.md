@@ -18,16 +18,16 @@
 
 ## 镜像说明与版本说明
 
-修改了 `Dockerfile` 所使用的系统，用于追踪最新的 Tailscale ，缺点是镜像大小会增加。  
-将 `@main` 替换为 `@latest` ，以获取对应 Tailscale 的 derper 版本。  
-使用环境变量配置版本号，方便构建时指定版本：`docker build --build-arg DERP_VERSION=vx.x.x`
+本库的 `derpin-china` 使用 Alpine，安装 Tailscale 官方稳定版静态包中的 `tailscale` 和 `tailscaled`，并从同版本源码构建 `derper`。CI 读取官方静态包索引并校验 SHA-256。定时任务仅在版本标签缺失时构建。同版本仍可手动构建对比，已有版本标签会保留。
 
-| 镜像名                        | 基于   | 镜像压缩后大小 | 解压后分层大小 | 说明                                                                               |
-| ----------------------------- | ------ | -------------- | ---------------- | ---------------------------------------------------------------------------------- |
-| `lansepeach/derpin-china-new` | Alpine | ≈ 35 MB        | ≈ 120 MB         | 基于[lansepeach/Derp-China-new](https://github.com/lansepeach/Derp-China-new) 构建 |
-| `derpin-china`                | Debian | ≈ 85 MB        | ≈ 300 MB         | 本库构建，用于实时追踪最新版本的 Tailscale                                         |
+| 参考镜像 | 压缩后大小 | 解压后分层大小 |
+| --- | ---: | ---: |
+| 上游 `lansepeach/derpin-china-new` | ≈ 35 MB | ≈ 120 MB |
+| 本库改版前的 Debian 镜像 | ≈ 85 MB | ≈ 300 MB |
 
-Ps. `@main` 不是正式版本，当前自动构建策略不是每周打包，而是有 Tailscale 新版本后才会在下周一打包，所以使用 `@latest` 获取正式稳定版本。
+上表是历史近似值。每次实际构建后，工作流摘要会与发布前的本库和上游 `latest` 比较，记录 `linux/amd64` 平台 manifest 摘要、字节数、MiB 和相对变化。压缩分发大小按层摘要去重，解压后分层大小逐层累计。
+
+本地可运行 `docker build -t derpinchina:local .`。如需指定版本，可传入 `--build-arg DERP_VERSION=vX.Y.Z`，构建会读取对应版本和架构的官方校验值。
 
 ---
 
