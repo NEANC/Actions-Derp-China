@@ -5,9 +5,9 @@ import test from 'node:test'
 // 按仓库根目录读取构建配置，兼容 Windows 检出。
 const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n')
 
-test('构建上下文只放行构建文件与入口脚本，并强制 Alpine 文件使用 LF', () => {
+test('构建上下文只放行构建文件、探针与入口脚本，并强制 Alpine 文件使用 LF', () => {
   assert.deepEqual(read('.dockerignore').trim().split('\n').sort(),
-    ['*', '!Dockerfile', '!Dockerfile-alpine', '!init.sh'].sort())
+    ['*', '!Dockerfile', '!Dockerfile-alpine', '!init.sh', '!tests/derp-probe.go'].sort())
   assert.match(read('.gitattributes'), /^Dockerfile-alpine text eol=lf$/m)
 })
 
@@ -50,4 +50,11 @@ test('发布阶段禁止 APK 缓存和安装日志，保留包管理元数据', 
   const runtime = read('Dockerfile-alpine').split(/^FROM alpine:\d+\.\d+$/m)[1]
   assert.match(runtime, /apk add --no-cache --no-logfile ca-certificates iptables iproute2-minimal/)
   assert.doesNotMatch(runtime, /\brm\b|apk del/)
+})
+
+test('同版协议探针单独导出，不进入发布镜像', () => {
+  const [build, runtime] = read('Dockerfile-alpine').split(/^FROM alpine:\d+\.\d+$/m)
+  assert.match(build, /FROM builder AS probe-build/)
+  assert.match(build, /FROM scratch AS probe\nCOPY --from=probe-build \/derp-probe \/derp-probe/)
+  assert.doesNotMatch(runtime, /probe/)
 })
