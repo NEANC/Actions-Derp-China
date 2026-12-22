@@ -7,6 +7,11 @@
   "pinDigests": false,
   "automerge": false,
   "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "commitMessageAction": "更新",
+  "commitMessageExtra": "至 {{{newValue}}}",
+  "commitMessageLowerCase": "never",
   "customManagers": [
     {
       "customType": "regex",
@@ -23,6 +28,8 @@
       "description": "两份构建文件同步跟踪 Tailscale 正式发布",
       "matchPackageNames": ["tailscale/tailscale"],
       "groupName": "Tailscale",
+      "commitMessageTopic": "Tailscale",
+      "commitMessageExtra": "至 v{{{newValue}}}",
       "ignoreUnstable": true
     },
     {
@@ -50,6 +57,9 @@
       "matchFileNames": ["Dockerfile-alpine"],
       "matchDatasources": ["docker"],
       "matchPackageNames": ["golang", "alpine"],
+      "commitMessageAction": "更新基础镜像",
+      "commitMessageTopic": "{{{depName}}}",
+      "commitMessageExtra": "至 {{{newValue}}}",
       "enabled": true,
       "addLabels": ["renovate", "major"]
     },
@@ -59,6 +69,8 @@
       "matchDepTypes": ["action"],
       "matchCurrentValue": "/^v[0-9]+$/",
       "allowedVersions": "/^v[0-9]+$/",
+      "commitMessageAction": "更新工作流依赖",
+      "commitMessageTopic": "{{{depName}}}",
       "groupName": null,
       "enabled": true,
       "pinDigests": false,

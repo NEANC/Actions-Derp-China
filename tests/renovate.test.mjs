@@ -63,3 +63,24 @@ test('仅允许 Alpine 构建的基础镜像和 uses 主版本更新，排除 ru
     }
   }
 })
+
+test('自动提交使用中文摘要和英文类型范围，避免标签重复加 v', () => {
+  assert.equal(config.semanticCommits, 'enabled')
+  assert.equal(config.semanticCommitType, 'chore')
+  assert.equal(config.semanticCommitScope, 'deps')
+  assert.equal(config.commitMessageAction, '更新')
+  assert.equal(config.commitMessageLowerCase, 'never')
+  const topics = config.packageRules.filter(rule => rule.commitMessageTopic)
+  assert.equal(topics.length, 3)
+  // Docker 数据源会用英文默认值覆盖全局模板。
+  assert.equal(topics[1].commitMessageExtra, '至 {{{newValue}}}')
+  for (const [rule, dep, value, expected] of [
+    [topics[0], 'tailscale/tailscale', '1.2.3', '更新 Tailscale 至 v1.2.3'],
+    [topics[1], 'alpine', '4.0', '更新基础镜像 alpine 至 4.0'],
+    [topics[2], 'actions/checkout', 'v8', '更新工作流依赖 actions/checkout 至 v8'],
+  ]) {
+    const text = [rule.commitMessageAction ?? config.commitMessageAction, rule.commitMessageTopic,
+      rule.commitMessageExtra ?? config.commitMessageExtra].join(' ')
+    assert.equal(text.replace('{{{depName}}}', dep).replace('{{{newValue}}}', value), expected)
+  }
+})
