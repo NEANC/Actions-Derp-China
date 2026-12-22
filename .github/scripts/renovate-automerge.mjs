@@ -4,7 +4,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { changeTitle, readChanges } from './renovate-changes.mjs'
 
-const workflows = ['Builds-derpinchina.yml', 'Builds-derpinchina-alpine.yml']
+const alpine = 'Builds-derpinchina-alpine.yml'
+const workflows = ['Builds-derpinchina.yml', alpine]
 
 // 只向当前仓库发送请求，PR 中的文本不进入 shell。
 async function github(path, method = 'GET', body) {
@@ -14,7 +15,7 @@ async function github(path, method = 'GET', body) {
     body: JSON.stringify(body),
   })
   if (!response.ok) throw Object.assign(new Error(method + ' ' + path + ' HTTP ' + response.status), { status: response.status })
-  return response.json()
+  if (response.status !== 204) return response.json()
 }
 
 // 运行记录可能没有关联 PR。此时仍通过同仓分支、目标分支和提交确定唯一的 PR。
@@ -77,17 +78,27 @@ export async function mergeUpdate(event, repo, api, changes = readChanges, wait 
     if (!checks.every(Boolean)) return
     const current = await api(path)
     if (current.head.sha !== sha || current.head.ref !== pr.head.ref || updateKind(current, repo) !== kind) return
+    let result
     try {
-      const result = await api(path + '/merge', 'PUT', {
+      result = await api(path + '/merge', 'PUT', {
         sha, merge_method: 'squash', commit_title: title, commit_message: '',
       })
-      assert.equal(result.merged, true)
-      assert.match(result.sha, /^[a-f0-9]{40}$/)
-      return result.sha
     } catch (error) {
       if (![405, 409].includes(error.status) || attempt === 3) throw error
       await wait(5000)
+      continue
     }
+    assert.equal(result.merged, true)
+    assert.match(result.sha, /^[a-f0-9]{40}$/)
+    // GITHUB_TOKEN 合并不会触发 push。派发失败只能补跑发布，不能重试合并。
+    try {
+      await api('actions/workflows/' + alpine + '/dispatches', 'POST', {
+        ref: 'main', inputs: { merge_commit_sha: result.sha },
+      })
+    } catch (cause) {
+      throw new Error('已合并，请在 main 手动运行 ' + alpine + ' 并填写 merge_commit_sha=' + result.sha, { cause })
+    }
+    return result.sha
   }
 }
 

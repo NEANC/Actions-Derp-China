@@ -12,7 +12,7 @@ on:
         type: number
 
 permissions:
-  actions: read
+  actions: write
   contents: write
   pull-requests: read
 

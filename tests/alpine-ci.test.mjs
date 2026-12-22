@@ -107,3 +107,36 @@ test('测试标签可以覆盖，PR 和开发分支不能向正式标签写入',
   assert.notEqual(publish('exists', 'v1.2.3-alpine', dev).status, 0)
   assert.notEqual(publish('exists', 'v1.2.3-alpine', '', '7').status, 0)
 })
+
+
+// 在 GitHub 执行首次检出之前直接运行提交校验步骤，替换只读的比较接口。
+function checkCommit(sha, ref, ancestor) {
+  const yaml = readFileSync('.github/workflows/Builds-derpinchina-alpine.yml', 'utf8').replaceAll('\r\n', '\n')
+  const beforeCheckout = yaml.split('      - uses: actions/checkout@')[0]
+  assert.match(beforeCheckout, /workflow_dispatch:\n    inputs:\n      merge_commit_sha:/)
+  assert.match(beforeCheckout, /if: github\.event_name == 'workflow_dispatch' && inputs\.merge_commit_sha != ''/)
+  assert.match(yaml, /ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| inputs\.merge_commit_sha \|\| github\.sha \}\}/)
+  const step = beforeCheckout.split('        run: |\n')[1]
+  return spawnSync('bash', ['-c', `
+    # 验证提交比较方向和仓库，模拟共同祖先。
+    gh() {
+      [[ "$*" == "api repos/$GITHUB_REPOSITORY/compare/$MERGE_SHA...$GITHUB_SHA --jq .merge_base_commit.sha" ]] || return 1
+      echo "$ANCESTOR"
+    }
+    ${step}
+  `], {
+    encoding: 'utf8',
+    env: { ...process.env, GITHUB_REPOSITORY: repo, GITHUB_REF: ref, GITHUB_SHA: commit, MERGE_SHA: sha, ANCESTOR: ancestor },
+  })
+}
+
+test('合并派发在检出前核对 main 历史，只接受当前提交或其祖先', () => {
+  for (const sha of [tag, commit]) {
+    const result = checkCommit(sha, main, sha)
+    assert.equal(result.status, 0, result.stderr)
+  }
+  for (const [sha, ref, ancestor] of [[tag, main, commit], [tag, dev, tag], ['main', main, 'main'],
+    ['b'.repeat(39), main, 'b'.repeat(39)], ['x; exit 0', main, 'x; exit 0']]) {
+    assert.notEqual(checkCommit(sha, ref, ancestor).status, 0)
+  }
+})

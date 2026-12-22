@@ -7,6 +7,11 @@ on:
     branches: [main]
     types: [opened, reopened, synchronize]
   workflow_dispatch:
+    inputs:
+      merge_commit_sha:
+        description: 指定 main 中的合并提交，留空则构建当前分支
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -21,9 +26,20 @@ jobs:
     env:
       LOCAL_IMAGE: derpin-china:alpine-${{ github.run_id }}
     steps:
+      - name: 检出前确认指定提交属于 main
+        if: github.event_name == 'workflow_dispatch' && inputs.merge_commit_sha != ''
+        env:
+          MERGE_SHA: ${{ inputs.merge_commit_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REF == refs/heads/main && $MERGE_SHA =~ ^[a-f0-9]{40}$ ]]
+          ancestor=$(gh api "repos/$GITHUB_REPOSITORY/compare/$MERGE_SHA...$GITHUB_SHA" --jq .merge_base_commit.sha)
+          [[ $ancestor == "$MERGE_SHA" ]]
+
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || inputs.merge_commit_sha || github.sha }}
           persist-credentials: false
 
       - name: 核实固定版本对应的正式发布和源码提交

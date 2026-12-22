@@ -9,6 +9,10 @@ const head = 'b'.repeat(40)
 const merged = 'c'.repeat(40)
 const branch = 'renovate/tailscale'
 const builds = ['Builds-derpinchina.yml', 'Builds-derpinchina-alpine.yml']
+const dispatch = {
+  path: 'actions/workflows/Builds-derpinchina-alpine.yml/dispatches', method: 'POST',
+  body: { ref: 'main', inputs: { merge_commit_sha: merged } },
+}
 
 // 模拟两个构建的最新记录，包含 GitHub 返回空关联列表的情形。
 function fixture() {
@@ -32,6 +36,7 @@ function fixture() {
   async function api(path, method = 'GET', body) {
     if (method !== 'GET') {
       writes.push({ path, method, body })
+      if (method === 'POST') return
       assert.equal(path, 'pulls/7/merge')
       return { merged: true, sha: merged }
     }
@@ -56,7 +61,7 @@ test('两个工作流通过后按精确提交合并，支持事件缺少关联 P
     assert.equal(await f.execute(trigger), merged)
     assert.deepEqual(f.writes, [{ path: 'pulls/7/merge', method: 'PUT', body: {
       sha: head, merge_method: 'squash', commit_title: 'chore(deps): 更新 Tailscale 至 v1.2.4', commit_message: '',
-    } }])
+    } }, dispatch])
   }
 })
 
@@ -66,7 +71,23 @@ test('Action 主版本更新符合相同合并条件，保留全部标签', asyn
   f.changes.splice(0, 2, { file: '.github/workflows/action.yml', before: '      - uses: a/b@v1', after: '      - uses: a/b@v2' })
   assert.equal(await f.execute(), merged)
   assert.equal(f.writes[0].body.commit_title, 'chore(deps): 更新工作流依赖 a/b 至 v2')
-  assert.equal(f.writes.length, 1)
+  assert.equal(f.writes.length, 2)
+  assert.deepEqual(f.writes[1], dispatch)
+})
+
+test('仅在真实合并后派发一次，派发失败给出补跑 SHA 且不重试合并', async () => {
+  for (const invalid of [{ merged: false, sha: merged }, { merged: true, sha: 'invalid' }]) {
+    const f = fixture()
+    await assert.rejects(f.execute(undefined, (...args) => args[1] === 'PUT' ? invalid : f.api(...args)))
+    assert.deepEqual(f.writes, [])
+  }
+  const f = fixture()
+  await assert.rejects(f.execute(undefined, async (...args) => {
+    const result = await f.api(...args)
+    if (args[1] === 'POST') throw Object.assign(new Error('dispatch'), { status: 409 })
+    return result
+  }), new RegExp('main.*' + merged))
+  assert.deepEqual(f.writes.map(write => write.method), ['PUT', 'POST'])
 })
 
 test('同名伪造、外部仓库和过期事件不触发自动合并', async () => {
@@ -181,6 +202,7 @@ test('写权限作业只在 main 运行可信脚本，所有工作流依赖使�
   assert.match(workflow, /ref: \$\{\{ github\.sha \}\}/)
   assert.match(workflow, /fetch-depth: 0/)
   assert.match(workflow, /persist-credentials: false/)
+  assert.match(workflow, /actions: write/)
   assert.match(workflow, /run: node \.github\/scripts\/renovate-automerge\.mjs/)
   assert.doesNotMatch(workflow, /pull_request_target|download-artifact|packages: write|secrets\./)
   for (const name of readdirSync(dir).filter(file => /\.ya?ml$/.test(file))) {
