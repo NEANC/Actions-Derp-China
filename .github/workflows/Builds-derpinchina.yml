@@ -1,293 +1,180 @@
 name: 自动构建:Derpin-China
 
-# 支持上海时区每周一零点定时执行、main 分支 PR 创建、重新打开、更新及手动触发。
 on:
-  schedule:
-    - cron: '0 0 * * 1'
-      timezone: Asia/Shanghai
+  push:
+    branches: [main]
   pull_request:
-    types: [ opened, reopened, synchronize ]
-    branches: [ main ]
+    branches: [main]
+    types: [opened, reopened, synchronize]
   workflow_dispatch:
+    inputs:
+      merge_commit_sha:
+        description: 指定 main 中的合并提交，留空则构建当前 main
+        required: false
+        type: string
 
-# 令牌仅授予读取仓库内容和向 GHCR 写入镜像包的权限。
 permissions:
   contents: read
-  packages: write
+  packages: read
+
+# 正式版本检查和 latest 更新共用一把锁，PR 可并行验证。
+concurrency:
+  group: debian-${{ github.event_name == 'pull_request' && github.run_id || 'release' }}
+  cancel-in-progress: false
+  queue: max
 
 jobs:
-  build-and-push:
+  build:
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        shell: bash
-    env:
-      IMAGE_NAME: derpin-china
-      EVENT_NAME: ${{ github.event_name }}
-      CAN_PUBLISH: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' }}
-
+    timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      publish: ${{ steps.release.outputs.publish }}
+      exists: ${{ steps.existing.outputs.exists }}
     steps:
-      # 检出当前仓库，为 Docker 构建提供源代码和构建上下文。
-      - name: Checkout repository
-        id: checkout
-        uses: actions/checkout@v7
+      - name: 检出前确认指定提交属于 main
+        if: github.event_name == 'workflow_dispatch' && inputs.merge_commit_sha != ''
+        env:
+          MERGE_SHA: ${{ inputs.merge_commit_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REF == refs/heads/main && $MERGE_SHA =~ ^[a-f0-9]{40}$ ]]
+          ancestor=$(gh api "repos/$GITHUB_REPOSITORY/compare/$MERGE_SHA...$GITHUB_SHA" --jq .merge_base_commit.sha)
+          [[ $ancestor == "$MERGE_SHA" ]]
+
+      - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || inputs.merge_commit_sha || github.sha }}
           persist-credentials: false
 
-      # 使用当前执行者和工作流令牌登录 GHCR，后续由独立步骤退出登录。
-      - name: Login to GHCR
-        id: login
-        if: env.CAN_PUBLISH == 'true'
-        uses: docker/login-action@v4
+      - name: 核对 Dockerfile 固定版本与 GitHub 正式发布
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/image-release.mjs Dockerfile
+
+      - name: 检查正式标签
+        id: existing
+        if: github.event_name != 'pull_request'
+        env:
+          OWNER: ${{ github.repository_owner }}
+          TAG: ${{ steps.release.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          target="ghcr.io/${OWNER,,}/derpin-china:$TAG"
+          if error=$(skopeo inspect --raw --creds "$GITHUB_ACTOR:$GH_TOKEN" "docker://$target" 2>&1 >/dev/null); then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif [[ ! $error =~ (manifest|name)\ unknown([\"[:space:]]|$) ]]; then
+            echo "$error" >&2
+            exit 1
+          fi
+
+      - name: 构建并断网核对三个组件版本
+        if: steps.existing.outputs.exists != 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          image="derpin-china:debian-$GITHUB_RUN_ID"
+          docker build --platform linux/amd64 -t "$image" .
+          bash .github/scripts/verify-debian.sh "$image" "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker save -o "$RUNNER_TEMP/debian.tar" "$image"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.release.outputs.publish == 'true' && steps.existing.outputs.exists != 'true'
+        with:
+          name: debian-image
+          path: ${{ runner.temp }}/debian.tar
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+      - name: 构建摘要
+        if: always()
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          EXISTS: ${{ steps.existing.outputs.exists }}
+          PUBLISH: ${{ steps.release.outputs.publish }}
+          STATUS: ${{ job.status }}
+          COMMIT: ${{ github.event.pull_request.head.sha || inputs.merge_commit_sha || github.sha }}
+        run: |
+          {
+            echo "Dockerfile 固定版本 ${VERSION:-未确认} · 提交 $COMMIT · $STATUS"
+            if [[ $EXISTS == true ]]; then
+              echo "正式标签已存在，成功跳过构建和版本推送。"
+            elif [[ $PUBLISH == false ]]; then
+              echo "本次仅验证，不推送镜像。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: build
+    if: >-
+      needs.build.outputs.publish == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        if: needs.build.outputs.exists != 'true'
+        with:
+          name: debian-image
+          path: ${{ runner.temp }}
+
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-          logout: false
+          password: ${{ github.token }}
 
-      # 将仓库所有者转换为小写，满足镜像仓库路径要求。
-      - name: Define Repo Owner Lower
-        id: owner
+      - name: 发布已验证版本，防止历史补跑覆盖 latest
         env:
-          REPO_OWNER: ${{ github.repository_owner }}
+          OWNER: ${{ github.repository_owner }}
+          TAG: ${{ needs.build.outputs.tag }}
+          EXISTS: ${{ needs.build.outputs.exists }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # 转换所有者名称，并写入后续步骤共享的环境变量。
-          REPO_OWNER_LOWER=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
-          echo "REPO_OWNER_LOWER=$REPO_OWNER_LOWER" >> "$GITHUB_ENV"
-
-      # 查询 Tailscale 最新发布版本，并校验版本标签格式。
-      - name: Get latest Tailscale Version
-        id: version
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          # 携带令牌请求最新发布信息，HTTP 请求失败时终止步骤。
-          RELEASE_JSON=$(curl --fail-with-body --silent --show-error \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            https://api.github.com/repos/tailscale/tailscale/releases/latest)
-          # 仅接受 v 前缀的三段数字版本，去除前缀后再次校验并供后续使用。
-          TAILSCALE_VERSION=$(printf '%s' "$RELEASE_JSON" | jq -er '.tag_name | strings | select(test("^v[0-9]+[.][0-9]+[.][0-9]+\\z")) | ltrimstr("v")')
-          [[ "$TAILSCALE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "Latest Tailscale Version: $TAILSCALE_VERSION"
-          echo "TAILSCALE_VERSION=$TAILSCALE_VERSION" >> "$GITHUB_ENV"
-
-      # 生成版本镜像标签，PR 构建额外附加 PR 编号和提交短 SHA。
-      - name: Generate Tag
-        id: tag
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          FINAL_TAG="v$TAILSCALE_VERSION"
-          # 校验 PR 编号为纯数字、提交 SHA 为十六进制后追加后缀，区分 PR 构建和常规版本。
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
-            [[ "$PR_HEAD_SHA" =~ ^[0-9a-fA-F]{40}$ ]]
-            FINAL_TAG="$FINAL_TAG-pr$PR_NUMBER-${PR_HEAD_SHA:0:7}"
+          version='v[0-9]+\.[0-9]+\.[0-9]+'
+          image="docker://ghcr.io/${OWNER,,}/derpin-china"
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            [[ $TAG =~ ^${version}-pr${PR}-${HEAD_SHA:0:7}$ ]]
+          else
+            [[ $GITHUB_REF == refs/heads/main && $TAG =~ ^${version}$ ]]
+            # 单独重跑发布作业时，构建作业保存的检查结果可能已过期。
+            tags=$(skopeo list-tags "$image" | jq -br '.Tags[]')
+            if grep -Fxq "$TAG" <<< "$tags"; then EXISTS=true; fi
           fi
-          echo "Generated tag: $FINAL_TAG"
-          echo "FINAL_TAG=$FINAL_TAG" >> "$GITHUB_ENV"
+          if [[ $EXISTS != true ]]; then
+            skopeo copy "docker-archive:$RUNNER_TEMP/debian.tar" "$image:$TAG"
+            echo "已发布 ${image#docker://}:$TAG" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "保留已有正式标签 $TAG。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then exit 0; fi
 
-      # 检查远端版本标签，已存在时跳过后续构建和推送。
-      - name: Check if the Image Exists
-        id: check_image
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_ACTOR: ${{ github.actor }}
-        run: |
-          set -euo pipefail
-          if [[ "$CAN_PUBLISH" != "true" ]]; then
-            echo 'IMAGE_EXISTS=false' >> "$GITHUB_ENV"
+          # 仅当前 main 的最高正式版本能更新 latest，重跑可补齐上次中断的发布。
+          current=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/Dockerfile?ref=main" |
+            sed -n 's/^ARG DERP_VERSION=//p')
+          newest=$(printf '%s\n' "$TAG" "$tags" | grep -Ex "$version" | sort -V | tail -1)
+          if [[ $TAG != "$current" ]] || [[ $TAG != "$newest" ]]; then
+            echo "历史版本 $TAG，保留 latest。" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          IMAGE_URL="ghcr.io/$REPO_OWNER_LOWER/$IMAGE_NAME:$FINAL_TAG"
-          # 认证查询镜像，仅将明确的清单或名称不存在视为需要构建。
-          if INSPECT_ERROR=$(skopeo inspect --creds "$GH_ACTOR:$GH_TOKEN" "docker://$IMAGE_URL" 2>&1 >/dev/null); then
-            IMAGE_EXISTS=true
-          elif [[ "$INSPECT_ERROR" =~ (^|[^[:alnum:]_])(manifest\ unknown|name\ unknown)([^[:alnum:]_]|$) ]]; then
-            IMAGE_EXISTS=false
-          else
-            # 鉴权、网络等其他错误直接报错，避免误判为镜像不存在。
-            printf '%s\n' "$INSPECT_ERROR" >&2
-            exit 1
-          fi
-          echo "Image tag exists: $IMAGE_EXISTS"
-          echo "IMAGE_EXISTS=$IMAGE_EXISTS" >> "$GITHUB_ENV"
-
-      # 镜像已存在时以失败状态终止，避免工作流显示成功。
-      - name: Stop if image exists
-        if: env.IMAGE_EXISTS == 'true'
-        run: exit 1
-
-      # 仅在远端标签不存在时构建镜像，并传入预期的 Derper 版本。
-      - name: Build Docker Image
-        id: build
-        if: env.IMAGE_EXISTS == 'false'
-        run: |
-          set -euo pipefail
-          docker build . --build-arg "DERP_VERSION=v$TAILSCALE_VERSION" -t derpinchina:latest
-
-      # 启动临时容器，验证镜像内 Tailscale 和 Derper 均匹配预期版本。
-      - name: Verify Tailscale and Derper Versions in Image
-        id: verify_versions
-        if: env.IMAGE_EXISTS == 'false'
-        run: |
-          set -euo pipefail
-          CONTAINER_NAME="verify-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
-          # 退出时强制删除验证容器，收到中断或终止信号时以对应状态退出。
-          trap 'docker rm -f "$CONTAINER_NAME" >/dev/null' EXIT
-          trap 'exit 130' INT
-          trap 'exit 143' TERM
-          # 覆盖入口并短暂保持容器运行，以便执行版本查询命令。
-          docker run -d --rm --name "$CONTAINER_NAME" --entrypoint sh derpinchina:latest -c 'sleep 300' >/dev/null
-          # 提取 Tailscale 输出首行并去除可选 v 前缀，校验格式及版本一致性。
-          if ! TS_OUTPUT=$(docker exec "$CONTAINER_NAME" tailscale --version 2>&1); then
-            echo 'TS_VERSION=获取失败' >> "$GITHUB_ENV"
-            printf '::error::Tailscale 版本查询失败：预期 %s；实际 %s\n' "$TAILSCALE_VERSION" "${TS_OUTPUT:-<空>}" >&2
-            exit 1
-          fi
-          printf '%s\n' "$TS_OUTPUT"
-          TS_VERSION=${TS_OUTPUT%%$'\n'*}
-          TS_VERSION=${TS_VERSION#v}
-          if [[ ! "$TS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo 'TS_VERSION=获取失败' >> "$GITHUB_ENV"
-            printf '::error::Tailscale 版本格式错误：预期 %s（x.y.z）；实际 %s\n' "$TAILSCALE_VERSION" "${TS_OUTPUT:-<空>}" >&2
-            exit 1
-          fi
-          echo "TS_VERSION=$TS_VERSION" >> "$GITHUB_ENV"
-          if [[ "$TS_VERSION" != "$TAILSCALE_VERSION" ]]; then
-            printf '::error::Tailscale 版本不一致：预期 %s；实际 %s\n' "$TAILSCALE_VERSION" "$TS_VERSION" >&2
-            exit 1
-          fi
-          # 对 Derper 执行相同校验，并保存实际版本用于构建摘要。
-          if ! DERP_OUTPUT=$(docker exec "$CONTAINER_NAME" derper --version 2>&1); then
-            printf '%s\n' "$DERP_OUTPUT"
-            echo 'DERP_VERSION=获取失败' >> "$GITHUB_ENV"
-            printf '::error::Derper 版本查询失败：预期 %s；实际 %s\n' "$TAILSCALE_VERSION" "${DERP_OUTPUT:-<空>}" >&2
-            exit 1
-          fi
-          printf '%s\n' "$DERP_OUTPUT"
-          if [[ ! "$DERP_OUTPUT" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)(-[a-zA-Z0-9.-]+)?$ ]]; then
-            echo 'DERP_VERSION=获取失败' >> "$GITHUB_ENV"
-            printf '::error::Derper 版本格式错误：预期 %s（可选 v 前缀及非空字母数字点横线后缀）；实际 %s\n' "$TAILSCALE_VERSION" "${DERP_OUTPUT:-<空>}" >&2
-            exit 1
-          fi
-          DERP_VERSION=${BASH_REMATCH[1]}
-          echo "DERP_VERSION=$DERP_VERSION" >> "$GITHUB_ENV"
-          if [[ "$DERP_VERSION" != "$TAILSCALE_VERSION" ]]; then
-            printf '::error::Derper 版本不一致：预期 %s；实际 %s\n' "$TAILSCALE_VERSION" "$DERP_VERSION" >&2
-            exit 1
-          fi
-
-      # 为镜像添加版本标签，仅非 PR 构建同时更新 latest 标签。
-      - name: Tag Image
-        id: tag_image
-        if: env.CAN_PUBLISH == 'true' && env.IMAGE_EXISTS == 'false'
-        run: |
-          set -euo pipefail
-          IMAGE_URL="ghcr.io/$REPO_OWNER_LOWER/$IMAGE_NAME"
-          docker tag derpinchina:latest "$IMAGE_URL:$FINAL_TAG"
-          # PR 构建保留独立版本标签，不覆盖常规 latest 镜像。
-          if [[ "$EVENT_NAME" != "pull_request" ]]; then
-            docker tag derpinchina:latest "$IMAGE_URL:latest"
-          fi
-
-      # 仅在新构建完成且版本验证通过后推送版本标签镜像。
-      - name: Push Image
-        id: push_version
-        if: env.CAN_PUBLISH == 'true' && env.IMAGE_EXISTS == 'false'
-        run: docker push "ghcr.io/$REPO_OWNER_LOWER/$IMAGE_NAME:$FINAL_TAG"
-
-      # 仅非 PR 的新构建推送 latest 标签镜像。
-      - name: Push latest Image
-        id: push_latest
-        if: env.CAN_PUBLISH == 'true' && env.IMAGE_EXISTS == 'false' && github.event_name != 'pull_request'
-        run: docker push "ghcr.io/$REPO_OWNER_LOWER/$IMAGE_NAME:latest"
-
-      # 无论前面步骤成功、失败或取消，均尝试退出 GHCR 登录并清理凭据。
-      - name: Logout from GHCR
-        id: logout
-        if: always() && env.CAN_PUBLISH == 'true' && steps.login.outcome == 'success'
-        run: docker logout ghcr.io
-
-      # 始终生成构建摘要，汇总步骤结果、推送状态、版本及运行详情。
-      - name: Build Summary
-        if: always()
-        env:
-          STEPS_JSON: ${{ toJSON(steps) }}
-          RUN_ID: ${{ github.run_id }}
-          REF_NAME: ${{ github.ref_name }}
-          COMMIT_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          SERVER_URL: ${{ github.server_url }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # 按镜像已存在、取消、失败、版本推送成功的优先级确定构建状态。
-          STATUS="跳过"
-          STATUS_ICON="⏭️"
-          if [[ "${IMAGE_EXISTS:-}" == "true" ]]; then
-            STATUS="已终止"
-            STATUS_ICON="❌"
-          elif jq -e 'any(.[]; .outcome == "cancelled")' <<< "$STEPS_JSON" >/dev/null; then
-            STATUS="取消"
-            STATUS_ICON="⚠️"
-          elif jq -e 'any(.[]; .outcome == "failure")' <<< "$STEPS_JSON" >/dev/null; then
-            STATUS="失败"
-            STATUS_ICON="❌"
-          elif jq -e '.push_version.outcome == "success"' <<< "$STEPS_JSON" >/dev/null; then
-            STATUS="成功"
-            STATUS_ICON="✅"
-          elif [[ "$CAN_PUBLISH" != "true" ]] && jq -e '.build.outcome == "success" and .verify_versions.outcome == "success"' <<< "$STEPS_JSON" >/dev/null; then
-            STATUS="成功"
-            STATUS_ICON="✅"
-          fi
-          # 分别读取版本和 latest 推送结果，识别部分成功及取消等情况。
-          PUSH_STATUS="跳过"
-          VERSION_OUTCOME=$(jq -r '.push_version.outcome // "skipped"' <<< "$STEPS_JSON")
-          LATEST_OUTCOME=$(jq -r '.push_latest.outcome // "skipped"' <<< "$STEPS_JSON")
-          if [[ "$CAN_PUBLISH" != "true" ]]; then
-            PUSH_STATUS="未推送（仅验证不发布）"
-          elif [[ "$VERSION_OUTCOME" == "success" ]]; then
-            # PR 无需推送 latest，其他触发方式须两个标签均推送成功。
-            if [[ "$EVENT_NAME" == "pull_request" || "$LATEST_OUTCOME" == "success" ]]; then
-              PUSH_STATUS="成功"
-            else
-              PUSH_STATUS="部分成功（版本标签已推送，latest 未成功）"
+          if grep -qx latest <<< "$tags"; then
+            official=$(skopeo inspect --raw "$image:$TAG" | sha256sum)
+            latest=$(skopeo inspect --raw "$image:latest" | sha256sum)
+            if [[ $official == "$latest" ]]; then
+              echo "latest 已指向 $TAG，跳过推送。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
             fi
-          elif [[ "$VERSION_OUTCOME" == "failure" ]]; then
-            PUSH_STATUS="失败"
-          elif [[ "$VERSION_OUTCOME" == "cancelled" ]]; then
-            PUSH_STATUS="取消（远端状态需核实）"
           fi
-          EXPECTED_VERSION=${TAILSCALE_VERSION:-未执行}
-          if [[ -z "${TAILSCALE_VERSION:-}" ]] && jq -e '.version.outcome == "failure"' <<< "$STEPS_JSON" >/dev/null; then
-            EXPECTED_VERSION="获取失败"
-          fi
-          TS_MEASURED=${TS_VERSION:-未执行}
-          DERP_MEASURED=${DERP_VERSION:-未执行}
-          if [[ "${IMAGE_EXISTS:-}" == "true" ]]; then
-            TS_MEASURED="未检测（镜像已存在，已终止构建）"
-            DERP_MEASURED="$TS_MEASURED"
-          fi
-          # 将状态、版本、镜像地址及运行链接追加到工作流摘要。
-          {
-            printf '## Docker镜像构建结果\n\n- %s **构建状态**: %s\n' "$STATUS_ICON" "$STATUS"
-            if [[ "${IMAGE_EXISTS:-}" == "true" ]]; then
-              printf -- '- ⚠️ **终止原因**: 镜像已存在\n'
-            fi
-            printf -- '- **推送状态**: %s\n' "$PUSH_STATUS"
-            printf '\n### 组件版本\n\n| 组件 | 预期版本 | 实测版本 |\n| --- | --- | --- |\n'
-            printf '| Tailscale | %s | %s |\n| Derper | %s | %s |\n' "$EXPECTED_VERSION" "$TS_MEASURED" "$EXPECTED_VERSION" "$DERP_MEASURED"
-            printf '\n### 镜像信息\n\n#### 版本标签\n\n```text\nghcr.io/%s/%s:%s\n```\n' "${REPO_OWNER_LOWER:-不可用}" "$IMAGE_NAME" "${FINAL_TAG:-不可用}"
-            # 仅在本次成功推送 latest 后展示地址，避免将未发布的标签列为构建产物。
-            if [[ "$LATEST_OUTCOME" == "success" ]]; then
-              printf '\n#### latest 标签\n\n```text\nghcr.io/%s/%s:latest\n```' "${REPO_OWNER_LOWER:-不可用}" "$IMAGE_NAME"
-            fi
-            printf '\n\n- 提交: %s\n- UTC 时间: %s\n' "$COMMIT_SHA" "$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-            printf '\n### 构建详情\n- 构建 ID: %s\n- 触发方式: %s\n- 分支: %s\n- 工作流运行: %s/%s/actions/runs/%s\n' "$RUN_ID" "$EVENT_NAME" "$REF_NAME" "$SERVER_URL" "$REPOSITORY" "$RUN_ID"
-          } >> "$GITHUB_STEP_SUMMARY"
+          skopeo copy --all --preserve-digests "$image:$TAG" "$image:latest"
+          echo "已更新 latest 至 $TAG" >> "$GITHUB_STEP_SUMMARY"

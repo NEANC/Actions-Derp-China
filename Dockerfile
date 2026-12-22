@@ -1,28 +1,32 @@
-# ---- STAGE 1: The Builder ----
+# 两个阶段共用同一正式版本，支持 --build-arg DERP_VERSION=vX.Y.Z。
+ARG DERP_VERSION=v1.106.5
+
 FROM golang:latest AS builder
-
 WORKDIR /src
+ARG DERP_VERSION
 
-# 配置 版本号 环境变量，方便构建时指定版本：docker build --build-arg DERP_VERSION=vx.x.x
-ARG DERP_VERSION=latest
-# 下载 derper 的源代码
-RUN go mod init builder && \
-    go get tailscale.com/cmd/derper@${DERP_VERSION}
+# 从指定的 Tailscale 模块编译 derper。
+RUN bash -c '[[ $DERP_VERSION =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]' \
+    && go mod init builder \
+    && go get tailscale.com/cmd/derper@"${DERP_VERSION}"
 
-# 使用 CGO_ENABLED=0 来构建一个完全静态链接的二进制文件
-# 这个文件不依赖任何外部库，可以在任何 Linux 内核上运行，包括 Alpine
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /derper tailscale.com/cmd/derper
+# Go 模块没有 Git 元数据，核对源码自带的版本后写入静态程序。
+RUN module=$(go list -m -f '{{.Dir}}' tailscale.com) \
+    && version=$(cat "$module/VERSION.txt") \
+    && test "v$version" = "$DERP_VERSION" \
+    && CGO_ENABLED=0 go build -trimpath \
+        -ldflags="-s -w -X tailscale.com/version.shortStamp=$version -X tailscale.com/version.longStamp=$version" \
+        -o /derper tailscale.com/cmd/derper
 
-
-# ---- STAGE 2: The Final Image ----
 FROM debian:bookworm-slim
+ARG DERP_VERSION
 
 # 安装运行时依赖
 RUN apt-get update && apt-get install -y --no-install-recommends \
     iptables ca-certificates curl \
     && curl -fsSL https://pkgs.tailscale.com/stable/debian/bookworm.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
     && curl -fsSL https://pkgs.tailscale.com/stable/debian/bookworm.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list \
-    && apt-get update && apt-get install -y --no-install-recommends tailscale \
+    && apt-get update && apt-get install -y --no-install-recommends "tailscale=${DERP_VERSION#v}" \
     && apt-mark manual iptables ca-certificates tailscale \
     && apt-get purge -y --auto-remove curl \
     && apt-get clean \

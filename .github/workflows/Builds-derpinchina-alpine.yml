@@ -1,0 +1,143 @@
+name: 自动构建:Derpin-China-Alpine
+
+on:
+  push:
+    branches: [main, codex/refactor/alpine-build]
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+  workflow_dispatch:
+    inputs:
+      merge_commit_sha:
+        description: 指定 main 中的合并提交，留空则构建当前分支
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      publish: ${{ steps.release.outputs.publish }}
+    env:
+      LOCAL_IMAGE: derpin-china:alpine-${{ github.run_id }}
+    steps:
+      - name: 检出前确认指定提交属于 main
+        if: github.event_name == 'workflow_dispatch' && inputs.merge_commit_sha != ''
+        env:
+          MERGE_SHA: ${{ inputs.merge_commit_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REF == refs/heads/main && $MERGE_SHA =~ ^[a-f0-9]{40}$ ]]
+          ancestor=$(gh api "repos/$GITHUB_REPOSITORY/compare/$MERGE_SHA...$GITHUB_SHA" --jq .merge_base_commit.sha)
+          [[ $ancestor == "$MERGE_SHA" ]]
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || inputs.merge_commit_sha || github.sha }}
+          persist-credentials: false
+
+      - name: 核实固定版本对应的正式发布和源码提交
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/image-release.mjs Dockerfile-alpine
+
+      - name: 运行单元测试
+        run: node --test tests/*.test.mjs
+
+      - uses: docker/setup-buildx-action@v4
+      - name: 构建镜像和同版本协议探针
+        env:
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          args=(--platform linux/amd64 -f Dockerfile-alpine --build-arg "DERP_COMMIT=$COMMIT")
+          docker buildx build "${args[@]}" -t "$LOCAL_IMAGE" --output "type=docker,dest=$RUNNER_TEMP/image.tar" .
+          docker buildx build "${args[@]}" --target probe --output "type=local,dest=$RUNNER_TEMP/probe" .
+          docker load -i "$RUNNER_TEMP/image.tar"
+          skopeo copy --format v2s2 --dest-compress --dest-compress-format gzip --dest-compress-level 6 \
+            "docker-archive:$RUNNER_TEMP/image.tar" "dir:$RUNNER_TEMP/candidate"
+
+      - name: 离线验证版本、LocalAPI、TLS、STUN 和 DERP
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: bash .github/scripts/verify-alpine.sh "$LOCAL_IMAGE" "$VERSION" "$COMMIT" "$RUNNER_TEMP/probe/derp-probe"
+
+      - name: 核对镜像身份和分层残留，对比现有镜像体积
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          echo "构建标签 $TAG · Tailscale $VERSION · 源码 $COMMIT" >> "$GITHUB_STEP_SUMMARY"
+          bash .github/scripts/compare-images.sh "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/image.tar" "$LOCAL_IMAGE" \
+            "ghcr.io/neanc/derpin-china:$VERSION" ghcr.io/neanc/derpin-china:latest \
+            ghcr.io/neanc/lansepeach/derpin-china-new:latest >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.release.outputs.publish == 'true'
+        with:
+          name: alpine-image
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    needs: build
+    if: >-
+      needs.build.outputs.publish == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    concurrency:
+      group: alpine-publish-${{ needs.build.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: alpine-image
+          path: ${{ runner.temp }}/candidate
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: 发布已验证的镜像，保留已有正式标签
+        env:
+          OWNER: ${{ github.repository_owner }}
+          TAG: ${{ needs.build.outputs.tag }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          version='v[0-9]+\.[0-9]+\.[0-9]+'
+          target="ghcr.io/${OWNER,,}/derpin-china:$TAG"
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            [[ $TAG =~ ^${version}-pr${PR}-alpine$ ]]
+          elif [[ $GITHUB_REF == refs/heads/codex/refactor/alpine-build ]]; then
+            [[ $TAG =~ ^${version}-alpine-test$ ]]
+          else
+            [[ $GITHUB_REF == refs/heads/main && $TAG =~ ^${version}-alpine$ ]]
+            if error=$(skopeo inspect --raw "docker://$target" 2>&1 >/dev/null); then
+              echo "正式标签已存在，保留 $target" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            elif [[ ! $error =~ (manifest|name)\ unknown([\"[:space:]]|$) ]]; then
+              echo "$error" >&2
+              exit 1
+            fi
+          fi
+          skopeo copy --preserve-digests "dir:$RUNNER_TEMP/candidate" "docker://$target"
+          echo "已发布 $target" >> "$GITHUB_STEP_SUMMARY"

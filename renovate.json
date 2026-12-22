@@ -1,0 +1,87 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "forkProcessing": "enabled",
+  "enabledManagers": ["custom.regex", "dockerfile", "github-actions"],
+  "includePaths": ["Dockerfile", "Dockerfile-alpine", ".github/workflows/*.yml", ".github/workflows/*.yaml"],
+  "pinDigests": false,
+  "automerge": false,
+  "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "commitMessageAction": "更新",
+  "commitMessageExtra": "至 {{{newValue}}}",
+  "commitMessageLowerCase": "never",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^Dockerfile(?:-alpine)?$/"],
+      "matchStrings": ["(?:^|\\r?\\n)ARG[ \\t]+DERP_VERSION=v(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)[ \\t]*(?:\\r?\\n|$)"],
+      "depNameTemplate": "tailscale",
+      "datasourceTemplate": "deb",
+      "registryUrlTemplate": "https://pkgs.tailscale.com/stable/debian?suite=bookworm&components=main&binaryArch=amd64",
+      "versioningTemplate": "semver",
+      "extractVersionTemplate": "^(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "两份构建文件同步跟踪官方 Debian 仓库中的 Tailscale 稳定包",
+      "matchPackageNames": ["tailscale"],
+      "groupName": "Tailscale",
+      "commitMessageTopic": "Tailscale",
+      "commitMessageExtra": "至 v{{{newValue}}}",
+      "ignoreUnstable": true
+    },
+    {
+      "description": "补丁和次版本交给工作流验证后合并",
+      "matchPackageNames": ["tailscale"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "addLabels": ["renovate", "tailscale"]
+    },
+    {
+      "description": "Tailscale 主版本单独提出，保留人工确认",
+      "matchPackageNames": ["tailscale"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "Tailscale 主版本",
+      "groupSlug": "tailscale-major",
+      "addLabels": ["renovate", "major"]
+    },
+    {
+      "description": "默认不管理系统包、执行器、容器服务和可复用工作流",
+      "matchManagers": ["dockerfile", "github-actions"],
+      "enabled": false
+    },
+    {
+      "description": "仅跟踪 Alpine 构建中的 Go 和 Alpine 基础镜像",
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["Dockerfile-alpine"],
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["golang", "alpine"],
+      "commitMessageAction": "更新基础镜像",
+      "commitMessageTopic": "{{{depName}}}",
+      "commitMessageExtra": "至 {{{newValue}}}",
+      "enabled": true,
+      "addLabels": ["renovate", "major"]
+    },
+    {
+      "description": "同一 Action 跨工作流更新标准主版本标签",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["action"],
+      "matchCurrentValue": "/^v[0-9]+$/",
+      "allowedVersions": "/^v[0-9]+$/",
+      "commitMessageAction": "更新工作流依赖",
+      "commitMessageTopic": "{{{depName}}}",
+      "groupName": null,
+      "enabled": true,
+      "pinDigests": false,
+      "addLabels": ["renovate", "github-actions"]
+    },
+    {
+      "description": "基础镜像和 Action 只提出主版本升级",
+      "matchManagers": ["dockerfile", "github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest", "replacement", "rollback"],
+      "enabled": false
+    }
+  ]
+}

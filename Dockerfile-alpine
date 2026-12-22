@@ -1,0 +1,62 @@
+FROM golang:1.27.5-alpine3.24 AS builder
+
+ARG TARGETPLATFORM
+WORKDIR /src
+SHELL ["/bin/ash", "-o", "pipefail", "-c"]
+
+# 跟随当前 Alpine 稳定分支的维护修订，工具仅驻留在构建阶段。
+# hadolint ignore=DL3018
+RUN test "$TARGETPLATFORM" = linux/amd64 \
+    && apk add --no-cache --no-logfile git gcc musl-dev
+
+ARG DERP_VERSION=v1.106.5
+ARG DERP_COMMIT
+
+# 标注标签指向标签对象，检出后用真实提交与 CI 解析的发布记录核对。
+RUN echo "$DERP_VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+    && git init -q \
+    && git fetch --depth=1 https://github.com/tailscale/tailscale.git "refs/tags/$DERP_VERSION" \
+    && git checkout -q --detach 'FETCH_HEAD^{commit}' \
+    && test "v$(cat VERSION.txt)" = "$DERP_VERSION" \
+    && { test -z "$DERP_COMMIT" || test "$(git rev-parse HEAD)" = "$DERP_COMMIT"; }
+
+# 只获取两个目标使用的依赖。缓存挂载不会写入镜像层。
+ENV TS_TAGS=netcgo,ts_omit_aws,ts_omit_kube,ts_include_cli
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=1 go list -mod=readonly -deps -tags "$TS_TAGS" ./cmd/tailscaled >/dev/null \
+    && CGO_ENABLED=0 go list -mod=readonly -deps ./cmd/derper >/dev/null \
+    && go mod verify
+
+# 同一程序按调用名称分流 CLI 和守护进程，derper 保持独立静态链接。
+RUN --network=none --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    version=$(cat VERSION.txt) && commit=$(git rev-parse HEAD) && short=$(git rev-parse --short=12 HEAD) \
+    && flags="-s -w -X tailscale.com/version.shortStamp=$version -X tailscale.com/version.longStamp=$version-t$short -X tailscale.com/version.gitCommitStamp=$commit" \
+    && CGO_ENABLED=1 go build -trimpath -tags "$TS_TAGS" -ldflags "$flags" -o /out/tailscaled ./cmd/tailscaled \
+    && CGO_ENABLED=0 go build -trimpath -ldflags "$flags" -o /out/derper ./cmd/derper
+
+# 测试目标复用已校验的协议实现，单独导出给隔离验证容器。
+FROM builder AS probe-build
+COPY tests/derp-probe.go /tmp/derp-probe.go
+RUN --network=none --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -o /derp-probe /tmp/derp-probe.go
+
+FROM scratch AS probe
+COPY --from=probe-build /derp-probe /derp-probe
+
+FROM alpine:3.24
+
+# 只安装运行依赖，保留包数据库、签名密钥和 CA 证书。
+# hadolint ignore=DL3018
+RUN apk add --no-cache --no-logfile ca-certificates iptables iproute2-minimal \
+    && mkdir -p /var/lib/tailscale /var/run/tailscale \
+    && ln -s /usr/sbin/tailscaled /usr/bin/tailscale
+
+COPY --from=builder /out/tailscaled /usr/sbin/tailscaled
+COPY --from=builder /out/derper /usr/local/bin/derper
+COPY --chmod=755 init.sh /init.sh
+
+EXPOSE 444/tcp 3478/udp
+ENTRYPOINT ["/init.sh"]
