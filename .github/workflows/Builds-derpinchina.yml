@@ -21,6 +21,7 @@ permissions:
 concurrency:
   group: debian-${{ github.event_name == 'pull_request' && github.run_id || 'release' }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   build:

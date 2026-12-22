@@ -42,7 +42,7 @@ test('Debian 移除定时选版，串行发布，外部 Action 使用标准主�
   assert.doesNotMatch(workflow, /schedule:|cron:|timezone:|releases\/latest/)
   assert.match(workflow, /push:\n    branches: \[main\]/)
   assert.match(workflow, /pull_request:\n    branches: \[main\]/)
-  assert.match(workflow, /concurrency:[\s\S]+cancel-in-progress: false/)
+  assert.match(workflow, /concurrency:\n  group: debian-.*\n  cancel-in-progress: false\n  queue: max/)
   for (const [, action] of workflow.matchAll(/uses:\s*(\S+)/g)) assert.match(action, /^[\w.-]+\/[\w.-]+@v\d+$/)
   const [build, publish] = workflow.split(/^  publish:/m)
   assert.doesNotMatch(build, /packages: write/)
