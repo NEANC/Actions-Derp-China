@@ -2,7 +2,7 @@
 # 仅从 stable 的 Linux 静态包索引解析版本，避免其他平台的发布进度造成错配。
 set -euo pipefail
 arch=${1:?missing architecture}
-case "$arch" in amd64|arm64) ;; *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; esac
+[[ "$arch" == amd64 ]] || { echo "Unsupported architecture: $arch" >&2; exit 1; }
 base=https://pkgs.tailscale.com/stable
 # 读取官方索引或校验文件，限制每次请求的等待时间。
 fetch() {
