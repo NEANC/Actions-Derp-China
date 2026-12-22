@@ -4,8 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { changeTitle, readChanges } from './renovate-changes.mjs'
 
-const alpine = 'Builds-derpinchina-alpine.yml'
-const workflows = ['Builds-derpinchina.yml', alpine]
+const workflows = ['Builds-derpinchina.yml', 'Builds-derpinchina-alpine.yml']
 
 // 只向当前仓库发送请求，PR 中的文本不进入 shell。
 async function github(path, method = 'GET', body) {
@@ -98,12 +97,14 @@ export async function mergeUpdate(event, repo, api, changes = readChanges, wait 
     assert.equal(result.merged, true)
     assert.match(result.sha, /^[a-f0-9]{40}$/)
     // GITHUB_TOKEN 合并不会触发 push。派发失败只能补跑发布，不能重试合并。
-    try {
-      await api('actions/workflows/' + alpine + '/dispatches', 'POST', {
+    const dispatches = await Promise.allSettled(workflows.map(file =>
+      api('actions/workflows/' + file + '/dispatches', 'POST', {
         ref: 'main', inputs: { merge_commit_sha: result.sha },
-      })
-    } catch (cause) {
-      throw new Error('已合并，请在 main 手动运行 ' + alpine + ' 并填写 merge_commit_sha=' + result.sha, { cause })
+      })))
+    const failed = workflows.filter((file, index) => dispatches[index].status === 'rejected')
+    if (failed.length) {
+      const causes = dispatches.filter(item => item.status === 'rejected').map(item => item.reason)
+      throw new AggregateError(causes, '已合并，请在 main 单独补跑 ' + failed.join('、') + ' 并填写 merge_commit_sha=' + result.sha)
     }
     return result.sha
   }

@@ -9,10 +9,10 @@ const head = 'b'.repeat(40)
 const merged = 'c'.repeat(40)
 const branch = 'renovate/tailscale'
 const builds = ['Builds-derpinchina.yml', 'Builds-derpinchina-alpine.yml']
-const dispatch = {
-  path: 'actions/workflows/Builds-derpinchina-alpine.yml/dispatches', method: 'POST',
+const dispatches = builds.map(file => ({
+  path: 'actions/workflows/' + file + '/dispatches', method: 'POST',
   body: { ref: 'main', inputs: { merge_commit_sha: merged } },
-}
+}))
 
 // 模拟两个构建的最新记录，包含 GitHub 返回空关联列表的情形。
 function fixture() {
@@ -61,7 +61,7 @@ test('两个工作流通过后按精确提交合并，支持事件缺少关联 P
     assert.equal(await f.execute(trigger), merged)
     assert.deepEqual(f.writes, [{ path: 'pulls/7/merge', method: 'PUT', body: {
       sha: head, merge_method: 'squash', commit_title: 'chore(deps): 更新 Tailscale 至 v1.2.4', commit_message: '',
-    } }, dispatch])
+    } }, ...dispatches])
   }
 })
 
@@ -71,23 +71,32 @@ test('Action 主版本更新符合相同合并条件，保留全部标签', asyn
   f.changes.splice(0, 2, { file: '.github/workflows/action.yml', before: '      - uses: a/b@v1', after: '      - uses: a/b@v2' })
   assert.equal(await f.execute(), merged)
   assert.equal(f.writes[0].body.commit_title, 'chore(deps): 更新工作流依赖 a/b 至 v2')
-  assert.equal(f.writes.length, 2)
-  assert.deepEqual(f.writes[1], dispatch)
+  assert.deepEqual(f.writes.slice(1), dispatches)
 })
 
-test('仅在真实合并后派发一次，派发失败给出补跑 SHA 且不重试合并', async () => {
+test('仅在真实合并后派发两份工作流，失败时只提示补跑失败项', async () => {
   for (const invalid of [{ merged: false, sha: merged }, { merged: true, sha: 'invalid' }]) {
     const f = fixture()
     await assert.rejects(f.execute(undefined, (...args) => args[1] === 'PUT' ? invalid : f.api(...args)))
     assert.deepEqual(f.writes, [])
   }
-  const f = fixture()
-  await assert.rejects(f.execute(undefined, async (...args) => {
-    const result = await f.api(...args)
-    if (args[1] === 'POST') throw Object.assign(new Error('dispatch'), { status: 409 })
-    return result
-  }), new RegExp('main.*' + merged))
-  assert.deepEqual(f.writes.map(write => write.method), ['PUT', 'POST'])
+  for (const failed of [[0], [1], [0, 1]]) {
+    const f = fixture()
+    await assert.rejects(f.execute(undefined, async (...args) => {
+      const result = await f.api(...args)
+      if (failed.some(i => dispatches[i].path === args[0])) throw Object.assign(new Error('dispatch'), { status: 409 })
+      return result
+    }), error => {
+      assert.match(error.message, new RegExp('main.*merge_commit_sha=' + merged))
+      for (const [i, file] of builds.entries()) assert.equal(error.message.includes(file), failed.includes(i))
+      return true
+    })
+    assert.deepEqual(f.writes.map(write => write.method), ['PUT', 'POST', 'POST'])
+    assert.deepEqual(f.writes.slice(1), dispatches)
+    f.pr.state = 'closed'
+    await f.execute({ inputs: { pr_number: '7' } })
+    assert.equal(f.writes.length, 3)
+  }
 })
 
 test('同名伪造、外部仓库和过期事件不触发自动合并', async () => {
