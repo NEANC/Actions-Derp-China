@@ -46,7 +46,7 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/alpine-release.mjs
+        run: node .github/scripts/image-release.mjs Dockerfile-alpine
 
       - name: 运行单元测试
         run: node --test tests/*.test.mjs

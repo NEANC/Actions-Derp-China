@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { imageTarget, releaseSource } from '../.github/scripts/alpine-release.mjs'
+import { imageTarget, releaseSource } from '../.github/scripts/image-release.mjs'
 
 const version = 'v1.2.3'
 const dockerfile = 'ARG DERP_VERSION=' + version + '\r\n'
@@ -110,8 +110,8 @@ test('测试标签可以覆盖，PR 和开发分支不能向正式标签写入',
 
 
 // 在 GitHub 执行首次检出之前直接运行提交校验步骤，替换只读的比较接口。
-function checkCommit(sha, ref, ancestor) {
-  const yaml = readFileSync('.github/workflows/Builds-derpinchina-alpine.yml', 'utf8').replaceAll('\r\n', '\n')
+function checkCommit(file, sha, ref, ancestor) {
+  const yaml = readFileSync('.github/workflows/' + file, 'utf8').replaceAll('\r\n', '\n')
   const beforeCheckout = yaml.split('      - uses: actions/checkout@')[0]
   assert.match(beforeCheckout, /workflow_dispatch:\n    inputs:\n      merge_commit_sha:/)
   assert.match(beforeCheckout, /if: github\.event_name == 'workflow_dispatch' && inputs\.merge_commit_sha != ''/)
@@ -130,13 +130,15 @@ function checkCommit(sha, ref, ancestor) {
   })
 }
 
-test('合并派发在检出前核对 main 历史，只接受当前提交或其祖先', () => {
-  for (const sha of [tag, commit]) {
-    const result = checkCommit(sha, main, sha)
-    assert.equal(result.status, 0, result.stderr)
-  }
-  for (const [sha, ref, ancestor] of [[tag, main, commit], [tag, dev, tag], ['main', main, 'main'],
-    ['b'.repeat(39), main, 'b'.repeat(39)], ['x; exit 0', main, 'x; exit 0']]) {
-    assert.notEqual(checkCommit(sha, ref, ancestor).status, 0)
-  }
-})
+for (const file of ['Builds-derpinchina-alpine.yml', 'Builds-derpinchina.yml']) {
+  test(file + ' 合并派发在检出前核对 main 历史，只接受当前提交或其祖先', () => {
+    for (const sha of [tag, commit]) {
+      const result = checkCommit(file, sha, main, sha)
+      assert.equal(result.status, 0, result.stderr)
+    }
+    for (const [sha, ref, ancestor] of [[tag, main, commit], [tag, dev, tag], ['main', main, 'main'],
+      ['b'.repeat(39), main, 'b'.repeat(39)], ['x; exit 0', main, 'x; exit 0']]) {
+      assert.notEqual(checkCommit(file, sha, ref, ancestor).status, 0)
+    }
+  })
+}
