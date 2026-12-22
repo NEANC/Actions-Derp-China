@@ -1,0 +1,44 @@
+name: Renovate 自动合并
+
+on:
+  workflow_run:
+    workflows: ['自动构建:Derpin-China', '自动构建:Derpin-China-Alpine']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 重新检查并合并的 PR 编号
+        required: true
+        type: number
+
+permissions:
+  actions: read
+  contents: write
+  pull-requests: read
+
+jobs:
+  merge:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.event == 'pull_request' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         startsWith(github.event.workflow_run.head_branch, 'renovate/')))
+    concurrency:
+      group: renovate-merge-${{ github.event.workflow_run.head_sha || inputs.pr_number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # 只执行 main 上的代码。完整历史供 git diff 读取同仓 PR 的对象。
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 核对作者、标签、改动和两个构建结果
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/renovate-automerge.mjs
