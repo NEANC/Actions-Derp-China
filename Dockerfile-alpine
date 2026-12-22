@@ -1,0 +1,16 @@
+FROM golang:1.27.5-alpine3.24 AS builder
+
+ARG TARGETPLATFORM
+ARG DERP_VERSION=v1.106.5
+ARG DERP_COMMIT
+WORKDIR /src
+
+# 标注标签指向标签对象，检出后用真实提交与 CI 解析的发布记录核对。
+RUN test "$TARGETPLATFORM" = linux/amd64 \
+    && echo "$DERP_VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+    && apk add --no-cache git gcc musl-dev \
+    && git init -q \
+    && git fetch --depth=1 https://github.com/tailscale/tailscale.git "refs/tags/$DERP_VERSION" \
+    && git checkout -q --detach 'FETCH_HEAD^{commit}' \
+    && test "v$(cat VERSION.txt)" = "$DERP_VERSION" \
+    && { test -z "$DERP_COMMIT" || test "$(git rev-parse HEAD)" = "$DERP_COMMIT"; }
