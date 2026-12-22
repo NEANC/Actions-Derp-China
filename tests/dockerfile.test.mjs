@@ -45,3 +45,9 @@ test('发布阶段保持入口、端口和运行目录，两个命令只占一�
   assert.match(runtime, /EXPOSE 444\/tcp 3478\/udp/)
   assert.match(runtime, /ENTRYPOINT \["\/init.sh"\]/)
 })
+
+test('发布阶段禁止 APK 缓存和安装日志，保留包管理元数据', () => {
+  const runtime = read('Dockerfile-alpine').split(/^FROM alpine:\d+\.\d+$/m)[1]
+  assert.match(runtime, /apk add --no-cache --no-logfile ca-certificates iptables iproute2-minimal/)
+  assert.doesNotMatch(runtime, /\brm\b|apk del/)
+})
