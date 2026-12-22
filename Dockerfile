@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1
-# 本地构建默认固定版本。CI 从官方 stable 索引传入同一版本与目标架构的 SHA-256。
+# 本地构建默认固定版本。CI 从官方 stable 索引传入同一版本的 amd64 静态包校验值。
 ARG DERP_VERSION=v1.106.5
 
 FROM --platform=$BUILDPLATFORM golang:1.27.5 AS build-base
 ARG DERP_VERSION
-ARG TARGETARCH
+ARG TARGETPLATFORM
 WORKDIR /src
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-RUN case "$TARGETARCH" in amd64|arm64) ;; *) echo "Unsupported architecture: $TARGETARCH" >&2; exit 1 ;; esac \
-    && [[ "$DERP_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+RUN [[ "$TARGETPLATFORM" == linux/amd64 ]] || { echo "Unsupported platform: $TARGETPLATFORM" >&2; exit 1; }; \
+    [[ "$DERP_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
 # 仅 Derper 从源码构建，确认 Go 实际解析出的模块版本与静态包一致。
 FROM build-base AS builder
@@ -16,7 +16,7 @@ ENV GOTOOLCHAIN=local
 RUN go mod init builder \
     && go get "tailscale.com/cmd/derper@${DERP_VERSION}" \
     && test "$(go list -m -f '{{.Version}}' tailscale.com)" = "$DERP_VERSION" \
-    && CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH" \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
        go build -trimpath -ldflags="-s -w" -o /derper tailscale.com/cmd/derper
 
 # 下载和解包只在构建阶段进行。未提供校验值时读取同一归档的官方 .sha256。
@@ -24,7 +24,7 @@ FROM build-base AS static
 ARG TAILSCALE_SHA256
 RUN <<'EOF'
 set -eu
-base="tailscale_${DERP_VERSION#v}_${TARGETARCH}"
+base="tailscale_${DERP_VERSION#v}_amd64"
 url="https://pkgs.tailscale.com/stable/$base.tgz"
 # 从官方包站下载，重试连接和服务端的短暂故障。
 fetch() {
