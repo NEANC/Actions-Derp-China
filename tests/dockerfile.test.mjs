@@ -20,3 +20,16 @@ test('构建只接受三段稳定版本和 linux/amd64，解引用标签并核�
   assert.match(file, /FETCH_HEAD\^\{commit\}/)
   assert.ok(file.includes('test "v$(cat VERSION.txt)" = "$DERP_VERSION"'))
 })
+
+test('两个二进制共享源码、版本戳和已核验依赖，CLI 仅编入守护进程', () => {
+  const file = read('Dockerfile-alpine')
+  for (const flag of ['shortStamp', 'longStamp', 'gitCommitStamp']) {
+    assert.ok(file.includes('tailscale.com/version.' + flag + '='))
+  }
+  assert.match(file, /go mod verify/)
+  assert.match(file, /--network=none/)
+  assert.match(file, /CGO_ENABLED=1 go build .* -tags "\$TS_TAGS" .*\.\/cmd\/tailscaled/)
+  assert.match(file, /TS_TAGS=netcgo,ts_omit_aws,ts_omit_kube,ts_include_cli/)
+  assert.match(file, /CGO_ENABLED=0 go build .*\.\/cmd\/derper/)
+  assert.doesNotMatch(file, /go build .*\.\/cmd\/tailscale\b/)
+})

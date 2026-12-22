@@ -14,3 +14,19 @@ RUN test "$TARGETPLATFORM" = linux/amd64 \
     && git checkout -q --detach 'FETCH_HEAD^{commit}' \
     && test "v$(cat VERSION.txt)" = "$DERP_VERSION" \
     && { test -z "$DERP_COMMIT" || test "$(git rev-parse HEAD)" = "$DERP_COMMIT"; }
+
+# 只获取两个目标使用的依赖。缓存挂载不会写入镜像层。
+ENV TS_TAGS=netcgo,ts_omit_aws,ts_omit_kube,ts_include_cli
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=1 go list -mod=readonly -deps -tags "$TS_TAGS" ./cmd/tailscaled >/dev/null \
+    && CGO_ENABLED=0 go list -mod=readonly -deps ./cmd/derper >/dev/null \
+    && go mod verify
+
+# 同一程序按调用名称分流 CLI 和守护进程，derper 保持独立静态链接。
+RUN --network=none --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    version=$(cat VERSION.txt) && commit=$(git rev-parse HEAD) && short=$(git rev-parse --short=12 HEAD) \
+    && flags="-s -w -X tailscale.com/version.shortStamp=$version -X tailscale.com/version.longStamp=$version-t$short -X tailscale.com/version.gitCommitStamp=$commit" \
+    && CGO_ENABLED=1 go build -trimpath -tags "$TS_TAGS" -ldflags "$flags" -o /out/tailscaled ./cmd/tailscaled \
+    && CGO_ENABLED=0 go build -trimpath -ldflags "$flags" -o /out/derper ./cmd/derper
