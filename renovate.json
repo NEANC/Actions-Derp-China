@@ -1,0 +1,42 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "forkProcessing": "enabled",
+  "enabledManagers": ["custom.regex"],
+  "includePaths": ["Dockerfile", "Dockerfile-alpine"],
+  "automerge": false,
+  "semanticCommits": "enabled",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^Dockerfile(?:-alpine)?$/"],
+      "matchStrings": ["(?:^|\\r?\\n)ARG[ \\t]+DERP_VERSION=v(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)[ \\t]*(?:\\r?\\n|$)"],
+      "depNameTemplate": "tailscale/tailscale",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "semver",
+      "extractVersionTemplate": "^v(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "两份构建文件同步跟踪 Tailscale 正式发布",
+      "matchPackageNames": ["tailscale/tailscale"],
+      "groupName": "Tailscale",
+      "ignoreUnstable": true
+    },
+    {
+      "description": "补丁和次版本交给工作流验证后合并",
+      "matchPackageNames": ["tailscale/tailscale"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "addLabels": ["renovate", "tailscale"]
+    },
+    {
+      "description": "Tailscale 主版本单独提出，保留人工确认",
+      "matchPackageNames": ["tailscale/tailscale"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "Tailscale 主版本",
+      "groupSlug": "tailscale-major",
+      "addLabels": ["renovate", "major"]
+    }
+  ]
+}
