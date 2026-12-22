@@ -51,14 +51,15 @@ test('开发、同仓 PR、外部 PR 和 main 的标签与发布权限互相隔�
 
 test('独立流程只给发布作业写包权限，先验证再传递镜像，外部 Action 使用主版本', () => {
   const yml = readFileSync('.github/workflows/Builds-derpinchina-alpine.yml', 'utf8')
-  assert.doesNotMatch(yml, /schedule:|:latest\b/)
+  assert.doesNotMatch(yml, /schedule:/)
   for (const [, action] of yml.matchAll(/uses:\s*(\S+)/g)) {
     assert.match(action, /^[\w.-]+\/[\w.-]+@v\d+$/)
   }
   const [build, publish] = yml.split(/^  publish:/m)
   assert.doesNotMatch(build, /packages: write/)
   assert.match(build, /verify-alpine\.sh[\s\S]+upload-artifact/)
-  assert.match(build, /image-layers\.sh[\s\S]+upload-artifact/)
+  assert.match(build, /compare-images\.sh[\s\S]+upload-artifact/)
+  assert.doesNotMatch(publish, /:latest\b/)
   assert.match(publish, /packages: write/)
   assert.match(publish, /--preserve-digests/)
 })

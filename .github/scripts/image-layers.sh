@@ -20,6 +20,9 @@ layers=$(jq -ber --slurpfile cfg "${config#sha256:}" '
   | [.value.digest, .value.size, .value.mediaType, $c.rootfs.diff_ids[.key]] | @tsv
 ' manifest.json)
 
+declare -A seen=()
+compressed=0
+unpacked=0
 while IFS=$'\t' read -r digest size media diff; do
     blob=${digest#sha256:}
     verify_digest "$digest" "$blob"
@@ -31,6 +34,15 @@ while IFS=$'\t' read -r digest size media diff; do
         *) echo "未知分层格式 $media" >&2; exit 1 ;;
     esac > "$tmp/layer.tar"
     verify_digest "$diff" "$tmp/layer.tar"
+    # 传输相同 blob 只需一次，解压后每次出现的层都计入。
+    if [[ ! -v "seen[$blob]" ]]; then
+        compressed=$((compressed + size))
+        seen[$blob]=1
+    fi
+    unpacked=$((unpacked + $(wc -c < "$tmp/layer.tar")))
+    if [[ ${2:-} == --baseline ]]; then
+        continue
+    fi
     tar -tf "$tmp/layer.tar" > "$tmp/paths"
     if grep -E -e '(^|/)(APKINDEX[^/]*|[^/]+\.apk|apk\.log|derp-probe)$' \
         -e '^([.]/)?(etc/apk/cache|var/cache/apk|tmp|var/tmp|go|src|usr/local/go|root/\.cache/go-build)/.+' \
@@ -39,3 +51,5 @@ while IFS=$'\t' read -r digest size media diff; do
         exit 1
     fi
 done <<< "$layers"
+manifest=$(sha256sum manifest.json)
+printf 'sha256:%s %d %d\n' "${manifest%% *}" "$compressed" "$unpacked"

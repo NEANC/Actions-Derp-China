@@ -54,8 +54,17 @@ jobs:
           COMMIT: ${{ steps.release.outputs.commit }}
         run: bash .github/scripts/verify-alpine.sh "$LOCAL_IMAGE" "$VERSION" "$COMMIT" "$RUNNER_TEMP/probe/derp-probe"
 
-      - name: 检查每层的安装和构建残留
-        run: bash .github/scripts/image-layers.sh "$RUNNER_TEMP/candidate"
+      - name: 核对镜像身份和分层残留，对比现有镜像体积
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          echo "构建标签 $TAG · Tailscale $VERSION · 源码 $COMMIT" >> "$GITHUB_STEP_SUMMARY"
+          bash .github/scripts/compare-images.sh "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/image.tar" "$LOCAL_IMAGE" \
+            "ghcr.io/neanc/derpin-china:$VERSION" ghcr.io/neanc/derpin-china:latest \
+            ghcr.io/neanc/lansepeach/derpin-china-new:latest >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         if: steps.release.outputs.publish == 'true'
