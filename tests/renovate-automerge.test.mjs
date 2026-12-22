@@ -106,6 +106,23 @@ test('同名伪造、外部仓库和过期事件不触发自动合并', async ()
   }
 })
 
+test('兼容工作流路径的引用后缀，同时拒绝伪造文件名和无关分支', async () => {
+  for (const suffix of ['@main', '@refs/heads/main', '@' + branch, '@refs/heads/' + branch]) {
+    const f = fixture()
+    f.event.workflow_run.path += suffix
+    for (const [run] of f.runs) run.path += suffix
+    assert.equal(await f.execute(), merged, suffix)
+  }
+  for (const suffix of ['@main.yml', '@refs/heads/other', '@main@other', '.bak@main']) {
+    const f = fixture()
+    f.event.workflow_run.path += suffix
+    await f.execute()
+    f.runs[1][0].path += suffix
+    await f.execute({ inputs: { pr_number: '7' } })
+    assert.deepEqual(f.writes, [], suffix)
+  }
+})
+
 test('自动与手动均核对作者、同仓来源、标签及改动，手动只接受正整数编号', async () => {
   for (const mutate of [
     f => { f.pr.user.login = 'other' }, f => { f.pr.draft = true }, f => { f.pr.state = 'closed' },

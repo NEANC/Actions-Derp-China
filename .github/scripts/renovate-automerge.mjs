@@ -18,6 +18,13 @@ async function github(path, method = 'GET', body) {
   if (response.status !== 204) return response.json()
 }
 
+// GitHub 也可能返回带分支引用的路径，只接受主分支和当前 PR 分支。
+function fromWorkflow(run, file) {
+  const path = '.github/workflows/' + file
+  return run.path === path || ['main', run.head_branch].some(ref =>
+    run.path === path + '@' + ref || run.path === path + '@refs/heads/' + ref)
+}
+
 // 运行记录可能没有关联 PR。此时仍通过同仓分支、目标分支和提交确定唯一的 PR。
 async function pullNumber(event, repo, api) {
   const run = event.workflow_run
@@ -27,7 +34,7 @@ async function pullNumber(event, repo, api) {
     assert.ok(Number.isSafeInteger(Number(number)))
     return Number(number)
   }
-  if (!workflows.some(file => run.path === '.github/workflows/' + file) ||
+  if (!workflows.some(file => fromWorkflow(run, file)) ||
       run.event !== 'pull_request' || run.status !== 'completed' || run.conclusion !== 'success' ||
       run.head_repository?.full_name !== repo || !run.head_branch.startsWith('renovate/')) return
   const head = encodeURIComponent(repo.split('/')[0] + ':' + run.head_branch)
@@ -57,7 +64,7 @@ async function passed(file, pr, api) {
   const result = await api('actions/workflows/' + file + '/runs?event=pull_request&head_sha=' + pr.head.sha + '&per_page=100')
   if (result.total_count !== result.workflow_runs.length) return false
   const [latest] = result.workflow_runs
-    .filter(run => run.path === '.github/workflows/' + file && matchesRun(run, pr))
+    .filter(run => fromWorkflow(run, file) && matchesRun(run, pr))
     .sort((a, b) => b.run_number - a.run_number || b.run_attempt - a.run_attempt)
   return latest?.status === 'completed' && latest.conclusion === 'success'
 }
