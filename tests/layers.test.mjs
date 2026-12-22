@@ -90,7 +90,7 @@ function compare(dir, wrong) {
   const name = (wrong === 'config' ? 'b'.repeat(64) : id) + '.json'
   writeFileSync(join(dir, 'archive', name), config)
   writeFileSync(join(dir, 'archive', 'manifest.json'), JSON.stringify([{ Config: name }]))
-  execFileSync('tar', ['-cf', join(dir, 'image.tar'), '-C', join(dir, 'archive'), name, 'manifest.json'])
+  execFileSync('tar', ['-cf', 'image.tar', '-C', 'archive', name, 'manifest.json'], { cwd: dir })
   return spawnSync('bash', ['-c', `
     # 仅替换 Docker 读取接口。
     docker() { echo "$layers"; }
