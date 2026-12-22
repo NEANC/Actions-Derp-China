@@ -18,6 +18,11 @@ trap 'exit 143' TERM
 docker exec "$container" sh -ec '
     test -x /init.sh
     sh -n /init.sh
+    test -s /etc/ssl/certs/ca-certificates.crt
+    test -s /lib/apk/db/installed
+    test -s /etc/apk/world
+    test -n "$(ls /etc/apk/keys/)"
+    apk --no-network info -e ca-certificates iptables iproute2-minimal
     test "$(readlink /usr/bin/tailscale)" = /usr/sbin/tailscaled
     ldd /usr/sbin/tailscaled
     tailscale --help >/dev/null
