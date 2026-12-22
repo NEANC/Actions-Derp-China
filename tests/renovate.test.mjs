@@ -39,3 +39,27 @@ test('Tailscale 补丁与次版本可自动合并，大版本留给人工确认'
     assert.deepEqual(labels, ['renovate', type === 'major' ? 'major' : 'tailscale'])
   }
 })
+
+test('仅允许 Alpine 构建的基础镜像和 uses 主版本更新，排除 runner 和摘要', () => {
+  assert.deepEqual(config.enabledManagers, ['custom.regex', 'dockerfile', 'github-actions'])
+  assert.deepEqual(config.includePaths, ['Dockerfile', 'Dockerfile-alpine', '.github/workflows/*.yml', '.github/workflows/*.yaml'])
+  assert.equal(config.pinDigests, false)
+  const rules = config.packageRules
+  const enabled = rules.filter(rule => rule.enabled === true)
+  assert.equal(enabled.length, 2)
+  const [docker, actions] = enabled
+  assert.deepEqual(docker.matchFileNames, ['Dockerfile-alpine'])
+  assert.deepEqual(docker.matchPackageNames, ['golang', 'alpine'])
+  assert.deepEqual(docker.addLabels, ['renovate', 'major'])
+  assert.deepEqual(actions.matchDepTypes, ['action'])
+  assert.deepEqual(actions.addLabels, ['renovate', 'github-actions'])
+  assert.match('v123', new RegExp(actions.allowedVersions.slice(1, -1)))
+  assert.doesNotMatch('v1.2.3', new RegExp(actions.allowedVersions.slice(1, -1)))
+  for (const manager of ['dockerfile', 'github-actions']) {
+    const disabled = rules.filter(rule => rule.matchManagers?.includes(manager) && rule.enabled === false)
+    assert.ok(disabled.some(rule => !rule.matchUpdateTypes))
+    for (const type of ['minor', 'patch', 'digest', 'pinDigest', 'pin']) {
+      assert.ok(disabled.some(rule => rule.matchUpdateTypes?.includes(type)))
+    }
+  }
+})
