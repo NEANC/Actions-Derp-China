@@ -58,3 +58,13 @@ test('同版协议探针单独导出，不进入发布镜像', () => {
   assert.match(build, /FROM scratch AS probe\nCOPY --from=probe-build \/derp-probe \/derp-probe/)
   assert.doesNotMatch(runtime, /probe/)
 })
+
+test('两份构建文件使用唯一且相同的默认正式版本', () => {
+  const versions = ['Dockerfile', 'Dockerfile-alpine'].map(path => {
+    const lines = read(path).split('\n').filter(line => /^ARG DERP_VERSION\b/.test(line))
+    assert.equal(lines.length, 1)
+    assert.match(lines[0], /^ARG DERP_VERSION=v\d+\.\d+\.\d+$/)
+    return lines[0]
+  })
+  assert.equal(versions[0], versions[1])
+})

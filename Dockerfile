@@ -4,7 +4,7 @@ FROM golang:latest AS builder
 WORKDIR /src
 
 # 配置 版本号 环境变量，方便构建时指定版本：docker build --build-arg DERP_VERSION=vx.x.x
-ARG DERP_VERSION=latest
+ARG DERP_VERSION=v1.106.5
 # 下载 derper 的源代码
 RUN go mod init builder && \
     go get tailscale.com/cmd/derper@${DERP_VERSION}
