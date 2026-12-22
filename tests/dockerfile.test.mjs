@@ -61,10 +61,30 @@ test('同版协议探针单独导出，不进入发布镜像', () => {
 
 test('两份构建文件使用唯一且相同的默认正式版本', () => {
   const versions = ['Dockerfile', 'Dockerfile-alpine'].map(path => {
-    const lines = read(path).split('\n').filter(line => /^ARG DERP_VERSION\b/.test(line))
+    const lines = read(path).split('\n').filter(line => /^ARG DERP_VERSION=/.test(line))
     assert.equal(lines.length, 1)
     assert.match(lines[0], /^ARG DERP_VERSION=v\d+\.\d+\.\d+$/)
     return lines[0]
   })
   assert.equal(versions[0], versions[1])
+})
+
+test('Debian 两个阶段共用全局版本，APT 必须命中指定版本', () => {
+  const [global, builder, runtime] = read('Dockerfile').split(/^FROM /m)
+  assert.match(global, /^ARG DERP_VERSION=v\d+\.\d+\.\d+$/m)
+  for (const stage of [builder, runtime]) {
+    assert.match(stage, /^ARG DERP_VERSION$/m)
+  }
+  assert.match(builder, /go get tailscale\.com\/cmd\/derper@"\$\{DERP_VERSION\}"/)
+  assert.ok(builder.includes('go list -m -f \'{{.Dir}}\' tailscale.com'))
+  assert.ok(builder.includes('version=$(cat "$module/VERSION.txt")'))
+  assert.ok(builder.includes('test "v$version" = "$DERP_VERSION"'))
+  for (const stamp of ['shortStamp', 'longStamp']) {
+    assert.ok(builder.includes('-X tailscale.com/version.' + stamp + '=$version'))
+  }
+  assert.match(runtime, /^debian:bookworm-slim/)
+  assert.ok(runtime.includes('apt-get install -y --no-install-recommends "tailscale=${DERP_VERSION#v}"'))
+  assert.doesNotMatch(runtime, /apt-get install .* tailscale\s/)
+  assert.match(runtime, /apt-mark manual iptables ca-certificates tailscale/)
+  assert.match(runtime, /apt-get purge -y --auto-remove curl[\s\S]+apt-get clean[\s\S]+rm -rf \/var\/lib\/apt\/lists/)
 })
