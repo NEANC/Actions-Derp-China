@@ -75,6 +75,7 @@ test('Debian 两个阶段共用全局版本，APT 必须命中指定版本', () 
   for (const stage of [builder, runtime]) {
     assert.match(stage, /^ARG DERP_VERSION$/m)
   }
+  assert.ok(builder.includes('[[ $DERP_VERSION =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]'))
   assert.match(builder, /go get tailscale\.com\/cmd\/derper@"\$\{DERP_VERSION\}"/)
   assert.ok(builder.includes('go list -m -f \'{{.Dir}}\' tailscale.com'))
   assert.ok(builder.includes('version=$(cat "$module/VERSION.txt")'))

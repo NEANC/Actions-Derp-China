@@ -6,7 +6,7 @@ WORKDIR /src
 ARG DERP_VERSION
 
 # 从指定的 Tailscale 模块编译 derper。
-RUN echo "$DERP_VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+RUN bash -c '[[ $DERP_VERSION =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]' \
     && go mod init builder \
     && go get tailscale.com/cmd/derper@"${DERP_VERSION}"
 
