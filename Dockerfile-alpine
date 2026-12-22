@@ -30,3 +30,16 @@ RUN --network=none --mount=type=cache,target=/go/pkg/mod \
     && flags="-s -w -X tailscale.com/version.shortStamp=$version -X tailscale.com/version.longStamp=$version-t$short -X tailscale.com/version.gitCommitStamp=$commit" \
     && CGO_ENABLED=1 go build -trimpath -tags "$TS_TAGS" -ldflags "$flags" -o /out/tailscaled ./cmd/tailscaled \
     && CGO_ENABLED=0 go build -trimpath -ldflags "$flags" -o /out/derper ./cmd/derper
+
+FROM alpine:3.24
+
+RUN apk add ca-certificates iptables iproute2-minimal \
+    && mkdir -p /var/lib/tailscale /var/run/tailscale \
+    && ln -s /usr/sbin/tailscaled /usr/bin/tailscale
+
+COPY --from=builder /out/tailscaled /usr/sbin/tailscaled
+COPY --from=builder /out/derper /usr/local/bin/derper
+COPY --chmod=755 init.sh /init.sh
+
+EXPOSE 444/tcp 3478/udp
+ENTRYPOINT ["/init.sh"]

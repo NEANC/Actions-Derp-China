@@ -33,3 +33,15 @@ test('两个二进制共享源码、版本戳和已核验依赖，CLI 仅编入�
   assert.match(file, /CGO_ENABLED=0 go build .*\.\/cmd\/derper/)
   assert.doesNotMatch(file, /go build .*\.\/cmd\/tailscale\b/)
 })
+
+test('发布阶段保持入口、端口和运行目录，两个命令只占一份空间', () => {
+  const runtime = read('Dockerfile-alpine').split(/^FROM alpine:\d+\.\d+$/m)[1]
+  assert.ok(runtime)
+  assert.match(runtime, /ca-certificates iptables iproute2-minimal/)
+  assert.match(runtime, /mkdir -p \/var\/lib\/tailscale \/var\/run\/tailscale/)
+  assert.match(runtime, /ln -s \/usr\/sbin\/tailscaled \/usr\/bin\/tailscale/)
+  assert.match(runtime, /COPY --from=builder \/out\/derper \/usr\/local\/bin\/derper/)
+  assert.match(runtime, /COPY --chmod=755 init\.sh \/init\.sh/)
+  assert.match(runtime, /EXPOSE 444\/tcp 3478\/udp/)
+  assert.match(runtime, /ENTRYPOINT \["\/init.sh"\]/)
+})
