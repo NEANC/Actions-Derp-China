@@ -79,7 +79,7 @@ test('同一 Action 可跨文件更新主版本，拒绝其他依赖、脚本、
   assert.equal(title(workflows), 'chore(deps): 更新工作流依赖 actions/checkout 至 v10')
   const [first, second] = workflows
   for (const ref of ['v8', 'v9', 'v11', 'v10.1', 'main', 'v10 # tag', 'b'.repeat(40)]) {
-    assert.equal(title([first, { ...second, after: second.after.replace('checkout@v10', 'checkout@' + ref) }]), null)
+    assert.equal(title([first, { ...second, after: second.after.replaceAll('checkout@v10', 'checkout@' + ref) }]), null)
   }
   assert.equal(title([first, { ...second, after: second.after.replace('contents: read', 'contents: write') }]), null)
   assert.equal(title([first, { ...second, file: '.github/scripts/action.yml' }]), null)

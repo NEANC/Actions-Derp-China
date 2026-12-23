@@ -85,20 +85,26 @@ function run(step, overrides = {}) {
     ...process.env, GITHUB_REF: main, GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: 'push',
     GITHUB_STEP_SUMMARY: '/dev/null', GH_TOKEN: 'local', GITHUB_ACTOR: 'tester',
     OWNER: 'NEANC', TAG: tag, PR: '', HEAD_SHA: sha, PUSHED: 'sha256:' + 'd'.repeat(64),
-    MAIN_VERSION: tag, ERROR: '', EXISTS: 'false', LATEST: 'current',
+    MAIN_VERSION: tag, ERROR: '', EXISTS: 'false', DIGEST: '', LATEST: 'current',
     TAGS: '{"Tags":["v1.106.4","latest","v1.106.10-alpine","v1.107.0-pr1-abc1234"]}', ...overrides,
   } })
 }
 
-test('已有正式标签成功跳过构建，只有明确缺少清单才允许新建', () => {
-  const found = run('exists=true')
-  assert.equal(found.status, 0, found.stderr)
-  assert.match(found.stdout, /exists=true/)
-  const missing = run('exists=true', { ERROR: 'manifest unknown' })
-  assert.equal(missing.status, 0, missing.stderr)
-  assert.doesNotMatch(missing.stdout, /exists=true/)
-  for (const error of ['denied', 'timeout', 'manifest unknownish', 'proxy 404']) {
-    assert.notEqual(run('exists=true', { ERROR: error }).status, 0)
+test('Debian 只在主线按清单摘要发布，保留已有标签和历史版本的 latest 保护', () => {
+  const digest = 'sha256:' + 'e'.repeat(64)
+  const image = 'docker://ghcr.io/neanc/derpin-china'
+  const copy = 'copy --preserve-digests ' + image + '@' + digest + ' ' + image + ':' + tag + '\n'
+  const publish = args => run('skopeo list-tags', { DIGEST: digest, LATEST: 'old', ...args })
+  const current = publish()
+  assert.equal(current.status, 0, current.stderr)
+  assert.equal(current.stdout, copy + 'copy --all --preserve-digests ' + image + ':' + tag + ' ' + image + ':latest\n')
+  assert.equal(publish({ MAIN_VERSION: 'v1.106.6' }).stdout, copy)
+  assert.equal(publish({ TAGS: '{"Tags":["v1.106.5","latest"]}', LATEST: 'current' }).stdout, '')
+  for (const args of [{ DIGEST: 'sha256:bad' }, { DIGEST: digest + ':other' }, { GITHUB_REF: 'refs/heads/dev' },
+    { GITHUB_EVENT_NAME: 'pull_request', PR: '42', TAG: tag + '-pr42-aaaaaaa' }]) {
+    const rejected = publish(args)
+    assert.notEqual(rejected.status, 0)
+    assert.equal(rejected.stdout, '')
   }
 })
 

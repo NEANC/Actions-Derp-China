@@ -90,7 +90,7 @@ function publish(result, tag = 'v1.2.3-alpine', ref = main, pr = '', overrides =
     encoding: 'utf8',
     env: { ...process.env, result, TAG: tag, PR: pr, OWNER: 'NEANC', GITHUB_REF: ref,
       GITHUB_EVENT_NAME: pr ? 'pull_request' : 'push', GITHUB_STEP_SUMMARY: '/dev/null',
-      PUSHED: 'sha256:' + 'd'.repeat(64), ...overrides },
+      PUSHED: 'sha256:' + 'd'.repeat(64), DIGEST: '', ...overrides },
   })
 }
 
@@ -116,6 +116,20 @@ test('测试标签可以覆盖，PR 和开发分支不能向正式标签写入',
   assert.notEqual(publish('exists', 'v1.2.3-alpine', '', '7').status, 0)
 })
 
+test('Alpine 只在主线按摘要发布，检查到正式标签时不再复制', () => {
+  const digest = 'sha256:' + 'f'.repeat(64)
+  const image = 'docker://ghcr.io/neanc/derpin-china'
+  const reuse = (result, tag, ref, pr, value = digest) => publish(result, tag, ref, pr, { DIGEST: value })
+  const released = reuse('manifest unknown')
+  assert.equal(released.status, 0, released.stderr)
+  assert.equal(released.stdout, 'copy --preserve-digests ' + image + '@' + digest + ' ' + image + ':v1.2.3-alpine\n')
+  assert.equal(reuse('exists').stdout, '')
+  for (const rejected of [reuse('manifest unknown', 'v1.2.3-alpine', main, '', 'sha256:bad'),
+    reuse('exists', 'v1.2.3-alpine-test', dev), reuse('exists', 'v1.2.3-pr7-alpine', '', '7')]) {
+    assert.notEqual(rejected.status, 0)
+    assert.equal(rejected.stdout, '')
+  }
+})
 
 // 在 GitHub 执行首次检出之前直接运行提交校验步骤，替换只读的比较接口。
 function checkCommit(file, sha, ref, ancestor) {
@@ -139,6 +153,27 @@ function checkCommit(file, sha, ref, ancestor) {
 }
 
 for (const file of ['Builds-derpinchina-alpine.yml', 'Builds-derpinchina.yml']) {
+  test(file + ' 正式版本命中后跳过编译、验证与大文件传输，写权限作业不检出源码', () => {
+    const yaml = readFileSync('.github/workflows/' + file, 'utf8').replaceAll('\r\n', '\n')
+    const [build, publish] = yaml.split('  publish:\n')
+    const kind = file.includes('alpine') ? 'alpine' : 'debian'
+    assert.match(build, /actions: read/)
+    assert.match(build, /pull-requests: read/)
+    assert.ok(build.includes("if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'"))
+    assert.ok(build.includes("if: inputs.merge_commit_sha != '' && inputs.merge_commit_sha != github.sha"))
+    assert.match(build, /id: tools[\s\S]*ref: \$\{\{ github.sha \}\}\n          path: \.release\n          sparse-checkout: \.github\/scripts/)
+    const command = "run: node ${{ steps.tools.outcome == 'success' && '.release/' || '' }}.github/scripts/pr-image.mjs " + kind
+    assert.ok(build.includes(command))
+    assert.ok(build.includes('digest: ${{ steps.existing.outputs.digest }}'))
+    const steps = build.split(command)[1].split('\n      - ').slice(1)
+    for (const step of steps.filter(s => !s.includes('if: always()'))) {
+      assert.ok(step.includes("steps.existing.outputs.exists != 'true' && steps.existing.outputs.digest == ''"), step)
+    }
+    assert.match(publish, /download-artifact@v\d+\n        if: .*needs.build.outputs.digest == ''/)
+    assert.ok(publish.includes('DIGEST: ${{ needs.build.outputs.digest }}'))
+    assert.doesNotMatch(publish, /actions\/checkout|actions: read|pull-requests: read/)
+  })
+
   test(file + ' 仅为成功推送的 PR 记录本次清单摘要，Alpine 还绑定上游提交', () => {
     const yaml = readFileSync('.github/workflows/' + file, 'utf8').replaceAll('\r\n', '\n')
     const [build, publish] = yaml.split('  publish:\n')

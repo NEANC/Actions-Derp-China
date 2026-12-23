@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import test from 'node:test'
-import { prImage } from '../.github/scripts/pr-image.mjs'
+import { prImage, releaseImage } from '../.github/scripts/pr-image.mjs'
 
 const repo = 'NEANC/Actions-Derp-China'
 const head = 'a'.repeat(40)
@@ -47,7 +48,7 @@ function fixture() {
     return responses[path]
   }
   const find = (kind, args = {}) => prImage({ repo, sha, tree, version, kind, commit, ...args }, api)
-  return { pr, pulls, git, runs, records, find }
+  return { pr, pulls, git, runs, records, find, api }
 }
 
 test('读取对应运行的清单摘要，同一 PR 的两种镜像互不混用', async () => {
@@ -96,4 +97,43 @@ test('版本或上游源码变化时不复用，禁止把另一种镜像作为�
   assert.equal(await f.find('alpine', { commit: head }), undefined)
   assert.equal(await f.find('alpine', { commit: '' }), undefined)
   await assert.rejects(f.find('other'))
+})
+
+test('正式标签优先，只有明确缺少清单才继续，鉴权和网络错误阻断发布', async () => {
+  const options = { repo, sha, tree, version, kind: 'debian' }
+  const resolve = result => releaseImage(options, assert.fail, source => {
+    assert.equal(source, 'docker://ghcr.io/neanc/derpin-china:v1.2.3')
+    return result
+  })
+  assert.deepEqual(await resolve({ status: 0, stdout: '{}' }), { exists: true })
+  for (const stderr of ['denied', 'timeout', 'manifest unknownish', 'proxy 404']) {
+    await assert.rejects(resolve({ status: 1, stderr }), new RegExp(stderr))
+  }
+  const missing = () => ({ status: 1, stderr: 'manifest unknown' })
+  assert.deepEqual(await releaseImage(options, async () => [], missing), {})
+  await assert.rejects(releaseImage(options, async () => { throw new Error('HTTP 403') }, missing), /HTTP 403/)
+})
+
+test('仅按仓库清单摘要读取预览镜像，已删除则重建，摘要不一致则阻断', async () => {
+  const manifest = Buffer.from('{"schemaVersion":2}')
+  const hash = createHash('sha256').update(manifest).digest('hex')
+  for (const kind of ['debian', 'alpine']) {
+    const f = fixture()
+    const record = f.records[kind].artifacts[0]
+    record.name = record.name.replace(hashes[kind], hash)
+    const image = 'docker://ghcr.io/neanc/derpin-china'
+    const tag = version + (kind === 'alpine' ? '-alpine' : '')
+    const missing = { status: 1, stderr: 'reading manifest: manifest unknown"' }
+    const resolve = result => releaseImage({ repo, sha, tree, version, kind, commit }, f.api, source => {
+      if (source === image + ':' + tag) return missing
+      assert.equal(source, image + '@sha256:' + hash)
+      return result
+    })
+    assert.deepEqual(await resolve({ status: 0, stdout: manifest }), {
+      number: 7, run: record.workflow_run.id, digest: 'sha256:' + hash,
+    })
+    assert.deepEqual(await resolve(missing), {})
+    await assert.rejects(resolve({ status: 0, stdout: 'changed' }), /清单摘要/)
+    await assert.rejects(resolve({ status: 1, stderr: 'denied' }), /denied/)
+  }
 })
