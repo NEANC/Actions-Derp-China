@@ -14,8 +14,10 @@ on:
         type: string
 
 permissions:
+  actions: read
   contents: read
   packages: read
+  pull-requests: read
 
 # 正式版本检查和 latest 更新共用一把锁，PR 可并行验证。
 concurrency:
@@ -31,6 +33,7 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       publish: ${{ steps.release.outputs.publish }}
       exists: ${{ steps.existing.outputs.exists }}
+      digest: ${{ steps.existing.outputs.digest }}
     steps:
       - name: 检出前确认指定提交属于 main
         if: github.event_name == 'workflow_dispatch' && inputs.merge_commit_sha != ''
@@ -54,25 +57,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/image-release.mjs Dockerfile
 
-      - name: 检查正式标签
+      # 旧提交可能还没有复用脚本。补跑使用派发时的主线工具，构建目录仍指向指定提交。
+      - uses: actions/checkout@v7
+        id: tools
+        if: inputs.merge_commit_sha != '' && inputs.merge_commit_sha != github.sha
+        with:
+          ref: ${{ github.sha }}
+          path: .release
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: 检查正式标签和可复用的 PR 镜像
         id: existing
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
-          OWNER: ${{ github.repository_owner }}
-          TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          target="ghcr.io/${OWNER,,}/derpin-china:$TAG"
-          if error=$(skopeo inspect --raw --creds "$GITHUB_ACTOR:$GH_TOKEN" "docker://$target" 2>&1 >/dev/null); then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          elif [[ ! $error =~ (manifest|name)\ unknown([\"[:space:]]|$) ]]; then
-            echo "$error" >&2
-            exit 1
-          fi
+        run: node ${{ steps.tools.outcome == 'success' && '.release/' || '' }}.github/scripts/pr-image.mjs debian
 
       - name: 构建并断网核对三个组件版本
-        if: steps.existing.outputs.exists != 'true'
+        if: steps.existing.outputs.exists != 'true' && steps.existing.outputs.digest == ''
         env:
           VERSION: ${{ steps.release.outputs.version }}
         run: |
@@ -83,7 +87,7 @@ jobs:
           docker save -o "$RUNNER_TEMP/debian.tar" "$image"
 
       - uses: actions/upload-artifact@v7
-        if: steps.release.outputs.publish == 'true' && steps.existing.outputs.exists != 'true'
+        if: steps.release.outputs.publish == 'true' && steps.existing.outputs.exists != 'true' && steps.existing.outputs.digest == ''
         with:
           name: debian-image
           path: ${{ runner.temp }}/debian.tar
@@ -95,16 +99,13 @@ jobs:
         if: always()
         env:
           VERSION: ${{ steps.release.outputs.version }}
-          EXISTS: ${{ steps.existing.outputs.exists }}
           PUBLISH: ${{ steps.release.outputs.publish }}
           STATUS: ${{ job.status }}
           COMMIT: ${{ github.event.pull_request.head.sha || inputs.merge_commit_sha || github.sha }}
         run: |
           {
             echo "Dockerfile 固定版本 ${VERSION:-未确认} · 提交 $COMMIT · $STATUS"
-            if [[ $EXISTS == true ]]; then
-              echo "正式标签已存在，成功跳过构建和版本推送。"
-            elif [[ $PUBLISH == false ]]; then
+            if [[ $PUBLISH == false ]]; then
               echo "本次仅验证，不推送镜像。"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -121,10 +122,11 @@ jobs:
       packages: write
     steps:
       - uses: actions/download-artifact@v8
-        if: needs.build.outputs.exists != 'true'
+        if: needs.build.outputs.exists != 'true' && needs.build.outputs.digest == ''
         with:
           name: debian-image
           path: ${{ runner.temp }}
+          digest-mismatch: error
 
       - uses: docker/login-action@v4
         with:
@@ -133,10 +135,12 @@ jobs:
           password: ${{ github.token }}
 
       - name: 发布已验证版本，防止历史补跑覆盖 latest
+        id: push
         env:
           OWNER: ${{ github.repository_owner }}
           TAG: ${{ needs.build.outputs.tag }}
           EXISTS: ${{ needs.build.outputs.exists }}
+          DIGEST: ${{ needs.build.outputs.digest }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
@@ -145,7 +149,7 @@ jobs:
           version='v[0-9]+\.[0-9]+\.[0-9]+'
           image="docker://ghcr.io/${OWNER,,}/derpin-china"
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            [[ $TAG =~ ^${version}-pr${PR}-${HEAD_SHA:0:7}$ ]]
+            [[ -z $DIGEST && $TAG =~ ^${version}-pr${PR}-${HEAD_SHA:0:7}$ ]]
           else
             [[ $GITHUB_REF == refs/heads/main && $TAG =~ ^${version}$ ]]
             # 单独重跑发布作业时，构建作业保存的检查结果可能已过期。
@@ -153,12 +157,22 @@ jobs:
             if grep -Fxq "$TAG" <<< "$tags"; then EXISTS=true; fi
           fi
           if [[ $EXISTS != true ]]; then
-            skopeo copy "docker-archive:$RUNNER_TEMP/debian.tar" "$image:$TAG"
+            if [[ -n $DIGEST ]]; then
+              [[ $DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
+              skopeo copy --preserve-digests "$image@$DIGEST" "$image:$TAG"
+            else
+              skopeo copy --digestfile "$RUNNER_TEMP/image.digest" "docker-archive:$RUNNER_TEMP/debian.tar" "$image:$TAG"
+            fi
             echo "已发布 ${image#docker://}:$TAG" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "保留已有正式标签 $TAG。" >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then exit 0; fi
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            digest=$(<"$RUNNER_TEMP/image.digest")
+            [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+            echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # 仅当前 main 的最高正式版本能更新 latest，重跑可补齐上次中断的发布。
           current=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/Dockerfile?ref=main" |
@@ -178,3 +192,11 @@ jobs:
           fi
           skopeo copy --all --preserve-digests "$image:$TAG" "$image:latest"
           echo "已更新 latest 至 $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
+        with:
+          name: published-${{ needs.build.outputs.tag }}-${{ github.run_attempt }}-${{ steps.push.outputs.digest }}
+          path: ${{ runner.temp }}/image.digest
+          if-no-files-found: error
+          retention-days: 1

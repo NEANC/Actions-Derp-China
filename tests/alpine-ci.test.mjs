@@ -65,10 +65,14 @@ test('独立流程只给发布作业写包权限，先验证再传递镜像，�
 })
 
 // 直接执行发布步骤，替换镜像仓库接口，不登录也不写入远端。
-function publish(result, tag = 'v1.2.3-alpine', ref = main, pr = '') {
+function publish(result, tag = 'v1.2.3-alpine', ref = main, pr = '', overrides = {}) {
   const workflow = readFileSync('.github/workflows/Builds-derpinchina-alpine.yml', 'utf8').replaceAll('\r\n', '\n')
-  const step = workflow.split('  publish:\n')[1].split('        run: |\n')[1]
+  const step = workflow.split('  publish:\n')[1].split('        run: |\n')[1].split('\n      - ')[0]
   return spawnSync('bash', ['-c', `
+    RUNNER_TEMP=$(mktemp -d)
+    GITHUB_OUTPUT="$RUNNER_TEMP/output"
+    touch "$GITHUB_OUTPUT"
+    trap 'cat "$GITHUB_OUTPUT"; rm -f "$GITHUB_OUTPUT" "$RUNNER_TEMP/image.digest"; rmdir "$RUNNER_TEMP"' EXIT
     # 记录是否真正走到镜像推送命令。
     skopeo() {
       case "$1" in
@@ -76,14 +80,17 @@ function publish(result, tag = 'v1.2.3-alpine', ref = main, pr = '') {
           if [[ $result == exists ]]; then return 0; fi
           echo "$result" >&2
           return 1 ;;
-        copy) echo "$*" ;;
+        copy)
+          if [[ $3 == --digestfile ]]; then printf %s "$PUSHED" > "$4"; fi
+          echo "$*" ;;
       esac
     }
     ${step}
   `], {
     encoding: 'utf8',
     env: { ...process.env, result, TAG: tag, PR: pr, OWNER: 'NEANC', GITHUB_REF: ref,
-      GITHUB_EVENT_NAME: pr ? 'pull_request' : 'push', GITHUB_STEP_SUMMARY: '/dev/null', RUNNER_TEMP: '/tmp' },
+      GITHUB_EVENT_NAME: pr ? 'pull_request' : 'push', GITHUB_STEP_SUMMARY: '/dev/null',
+      PUSHED: 'sha256:' + 'd'.repeat(64), DIGEST: '', ...overrides },
   })
 }
 
@@ -103,11 +110,26 @@ test('生产标签只在明确缺失时写入，已存在时成功跳过，鉴�
 
 test('测试标签可以覆盖，PR 和开发分支不能向正式标签写入', () => {
   assert.match(publish('exists', 'v1.2.3-alpine-test', dev).stdout, /copy /)
-  assert.match(publish('exists', 'v1.2.3-pr7-alpine', '', '7').stdout, /copy /)
+  assert.match(publish('exists', 'v1.2.3-pr7-alpine', '', '7').stdout, /copy .*\ndigest=d{64}\n$/)
+  assert.notEqual(publish('exists', 'v1.2.3-pr7-alpine', '', '7', { PUSHED: 'sha256:bad' }).status, 0)
   assert.notEqual(publish('exists', 'v1.2.3-alpine', dev).status, 0)
   assert.notEqual(publish('exists', 'v1.2.3-alpine', '', '7').status, 0)
 })
 
+test('Alpine 只在主线按摘要发布，检查到正式标签时不再复制', () => {
+  const digest = 'sha256:' + 'f'.repeat(64)
+  const image = 'docker://ghcr.io/neanc/derpin-china'
+  const reuse = (result, tag, ref, pr, value = digest) => publish(result, tag, ref, pr, { DIGEST: value })
+  const released = reuse('manifest unknown')
+  assert.equal(released.status, 0, released.stderr)
+  assert.equal(released.stdout, 'copy --preserve-digests ' + image + '@' + digest + ' ' + image + ':v1.2.3-alpine\n')
+  assert.equal(reuse('exists').stdout, '')
+  for (const rejected of [reuse('manifest unknown', 'v1.2.3-alpine', main, '', 'sha256:bad'),
+    reuse('exists', 'v1.2.3-alpine-test', dev), reuse('exists', 'v1.2.3-pr7-alpine', '', '7')]) {
+    assert.notEqual(rejected.status, 0)
+    assert.equal(rejected.stdout, '')
+  }
+})
 
 // 在 GitHub 执行首次检出之前直接运行提交校验步骤，替换只读的比较接口。
 function checkCommit(file, sha, ref, ancestor) {
@@ -131,6 +153,40 @@ function checkCommit(file, sha, ref, ancestor) {
 }
 
 for (const file of ['Builds-derpinchina-alpine.yml', 'Builds-derpinchina.yml']) {
+  test(file + ' 正式版本命中后跳过编译、验证与大文件传输，写权限作业不检出源码', () => {
+    const yaml = readFileSync('.github/workflows/' + file, 'utf8').replaceAll('\r\n', '\n')
+    const [build, publish] = yaml.split('  publish:\n')
+    const kind = file.includes('alpine') ? 'alpine' : 'debian'
+    assert.match(build, /actions: read/)
+    assert.match(build, /pull-requests: read/)
+    assert.ok(build.includes("if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'"))
+    assert.ok(build.includes("if: inputs.merge_commit_sha != '' && inputs.merge_commit_sha != github.sha"))
+    assert.match(build, /id: tools[\s\S]*ref: \$\{\{ github.sha \}\}\n          path: \.release\n          sparse-checkout: \.github\/scripts/)
+    const command = "run: node ${{ steps.tools.outcome == 'success' && '.release/' || '' }}.github/scripts/pr-image.mjs " + kind
+    assert.ok(build.includes(command))
+    assert.ok(build.includes('digest: ${{ steps.existing.outputs.digest }}'))
+    const steps = build.split(command)[1].split('\n      - ').slice(1)
+    for (const step of steps.filter(s => !s.includes('if: always()'))) {
+      assert.ok(step.includes("steps.existing.outputs.exists != 'true' && steps.existing.outputs.digest == ''"), step)
+    }
+    assert.match(publish, /download-artifact@v\d+\n        if: .*needs.build.outputs.digest == ''/)
+    assert.ok(publish.includes('DIGEST: ${{ needs.build.outputs.digest }}'))
+    assert.doesNotMatch(publish, /actions\/checkout|actions: read|pull-requests: read/)
+  })
+
+  test(file + ' 仅为成功推送的 PR 记录本次清单摘要，Alpine 还绑定上游提交', () => {
+    const yaml = readFileSync('.github/workflows/' + file, 'utf8').replaceAll('\r\n', '\n')
+    const [build, publish] = yaml.split('  publish:\n')
+    const alpine = file.includes('alpine')
+    if (alpine) assert.ok(build.includes('commit: ${{ steps.release.outputs.commit }}'))
+    assert.match(publish, /download-artifact@v\d+[\s\S]*digest-mismatch: error/)
+    assert.match(publish, /id: push[\s\S]*--digestfile[\s\S]*uses: actions\/upload-artifact@v\d+\n        if: github.event_name == 'pull_request'/)
+    const name = 'published-${{ needs.build.outputs.tag }}-${{ github.run_attempt }}-' +
+      (alpine ? '${{ needs.build.outputs.commit }}-' : '') + '${{ steps.push.outputs.digest }}'
+    assert.ok(publish.includes('name: ' + name + '\n          path: ${{ runner.temp }}/image.digest'))
+    assert.match(publish, /if-no-files-found: error\n          retention-days: 1/)
+  })
+
   test(file + ' 合并派发在检出前核对 main 历史，只接受当前提交或其祖先', () => {
     for (const sha of [tag, commit]) {
       const result = checkCommit(file, sha, main, sha)

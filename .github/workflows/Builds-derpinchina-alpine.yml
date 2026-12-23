@@ -14,7 +14,10 @@ on:
         type: string
 
 permissions:
+  actions: read
   contents: read
+  packages: read
+  pull-requests: read
 
 jobs:
   build:
@@ -22,7 +25,10 @@ jobs:
     timeout-minutes: 45
     outputs:
       tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.release.outputs.commit }}
       publish: ${{ steps.release.outputs.publish }}
+      exists: ${{ steps.existing.outputs.exists }}
+      digest: ${{ steps.existing.outputs.digest }}
     env:
       LOCAL_IMAGE: derpin-china:alpine-${{ github.run_id }}
     steps:
@@ -48,11 +54,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/image-release.mjs Dockerfile-alpine
 
+      # 旧提交可能还没有复用脚本。补跑使用派发时的主线工具，构建目录仍指向指定提交。
+      - uses: actions/checkout@v7
+        id: tools
+        if: inputs.merge_commit_sha != '' && inputs.merge_commit_sha != github.sha
+        with:
+          ref: ${{ github.sha }}
+          path: .release
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: 检查正式标签和可复用的 PR 镜像
+        id: existing
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: node ${{ steps.tools.outcome == 'success' && '.release/' || '' }}.github/scripts/pr-image.mjs alpine
+
       - name: 运行单元测试
+        if: steps.existing.outputs.exists != 'true' && steps.existing.outputs.digest == ''
         run: node --test tests/*.test.mjs
 
       - uses: docker/setup-buildx-action@v4
+        if: steps.existing.outputs.exists != 'true' && steps.existing.outputs.digest == ''
       - name: 构建镜像和同版本协议探针
+        if: steps.existing.outputs.exists != 'true' && steps.existing.outputs.digest == ''
         env:
           COMMIT: ${{ steps.release.outputs.commit }}
         run: |
@@ -65,12 +93,14 @@ jobs:
             "docker-archive:$RUNNER_TEMP/image.tar" "dir:$RUNNER_TEMP/candidate"
 
       - name: 离线验证版本、LocalAPI、TLS、STUN 和 DERP
+        if: steps.existing.outputs.exists != 'true' && steps.existing.outputs.digest == ''
         env:
           VERSION: ${{ steps.release.outputs.version }}
           COMMIT: ${{ steps.release.outputs.commit }}
         run: bash .github/scripts/verify-alpine.sh "$LOCAL_IMAGE" "$VERSION" "$COMMIT" "$RUNNER_TEMP/probe/derp-probe"
 
       - name: 核对镜像身份和分层残留，对比现有镜像体积
+        if: steps.existing.outputs.exists != 'true' && steps.existing.outputs.digest == ''
         env:
           VERSION: ${{ steps.release.outputs.version }}
           TAG: ${{ steps.release.outputs.tag }}
@@ -83,7 +113,7 @@ jobs:
             ghcr.io/neanc/lansepeach/derpin-china-new:latest >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
-        if: steps.release.outputs.publish == 'true'
+        if: steps.release.outputs.publish == 'true' && steps.existing.outputs.exists != 'true' && steps.existing.outputs.digest == ''
         with:
           name: alpine-image
           path: ${{ runner.temp }}/candidate
@@ -96,6 +126,7 @@ jobs:
     needs: build
     if: >-
       needs.build.outputs.publish == 'true' &&
+      needs.build.outputs.exists != 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -106,9 +137,11 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v8
+        if: needs.build.outputs.digest == ''
         with:
           name: alpine-image
           path: ${{ runner.temp }}/candidate
+          digest-mismatch: error
 
       - uses: docker/login-action@v4
         with:
@@ -117,18 +150,20 @@ jobs:
           password: ${{ github.token }}
 
       - name: 发布已验证的镜像，保留已有正式标签
+        id: push
         env:
           OWNER: ${{ github.repository_owner }}
           TAG: ${{ needs.build.outputs.tag }}
+          DIGEST: ${{ needs.build.outputs.digest }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           version='v[0-9]+\.[0-9]+\.[0-9]+'
           target="ghcr.io/${OWNER,,}/derpin-china:$TAG"
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            [[ $TAG =~ ^${version}-pr${PR}-alpine$ ]]
+            [[ -z $DIGEST && $TAG =~ ^${version}-pr${PR}-alpine$ ]]
           elif [[ $GITHUB_REF == refs/heads/codex/refactor/alpine-build ]]; then
-            [[ $TAG =~ ^${version}-alpine-test$ ]]
+            [[ -z $DIGEST && $TAG =~ ^${version}-alpine-test$ ]]
           else
             [[ $GITHUB_REF == refs/heads/main && $TAG =~ ^${version}-alpine$ ]]
             if error=$(skopeo inspect --raw "docker://$target" 2>&1 >/dev/null); then
@@ -139,5 +174,23 @@ jobs:
               exit 1
             fi
           fi
-          skopeo copy --preserve-digests "dir:$RUNNER_TEMP/candidate" "docker://$target"
+          if [[ -n $DIGEST ]]; then
+            [[ $DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
+            skopeo copy --preserve-digests "docker://ghcr.io/${OWNER,,}/derpin-china@$DIGEST" "docker://$target"
+          else
+            skopeo copy --preserve-digests --digestfile "$RUNNER_TEMP/image.digest" "dir:$RUNNER_TEMP/candidate" "docker://$target"
+          fi
           echo "已发布 $target" >> "$GITHUB_STEP_SUMMARY"
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            digest=$(<"$RUNNER_TEMP/image.digest")
+            [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+            echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
+        with:
+          name: published-${{ needs.build.outputs.tag }}-${{ github.run_attempt }}-${{ needs.build.outputs.commit }}-${{ steps.push.outputs.digest }}
+          path: ${{ runner.temp }}/image.digest
+          if-no-files-found: error
+          retention-days: 1
