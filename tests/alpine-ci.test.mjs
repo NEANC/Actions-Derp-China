@@ -11,6 +11,11 @@ const tag = 'b'.repeat(40)
 const repo = 'NEANC/Actions-Derp-China'
 const main = 'refs/heads/main'
 const dev = 'refs/heads/codex/refactor/alpine-build'
+const workflow = readFileSync('.github/workflows/Builds-derpinchina-alpine.yml', 'utf8').replaceAll('\r\n', '\n')
+const [buildJob, publishJob] = workflow.split('  publish:\n')
+const [publishConfig, ...publishSteps] = publishJob.split('\n      - ')
+const pushStep = publishSteps.find(step => step.includes('id: push\n'))
+const latestStep = publishSteps.find(step => step.includes(':latest-alpine'))
 
 // 提供 GitHub 正式发布与标注标签的响应。
 function api(path) {
@@ -50,24 +55,21 @@ test('开发、同仓 PR、外部 PR 和 main 的标签与发布权限互相隔�
 })
 
 test('独立流程只给发布作业写包权限，先验证再传递镜像，外部 Action 使用主版本', () => {
-  const yml = readFileSync('.github/workflows/Builds-derpinchina-alpine.yml', 'utf8')
-  assert.doesNotMatch(yml, /schedule:/)
-  for (const [, action] of yml.matchAll(/uses:\s*(\S+)/g)) {
+  assert.doesNotMatch(workflow, /schedule:/)
+  for (const [, action] of workflow.matchAll(/uses:\s*(\S+)/g)) {
     assert.match(action, /^[\w.-]+\/[\w.-]+@v\d+$/)
   }
-  const [build, publish] = yml.split(/^  publish:/m)
-  assert.doesNotMatch(build, /packages: write/)
-  assert.match(build, /verify-alpine\.sh[\s\S]+upload-artifact/)
-  assert.match(build, /compare-images\.sh[\s\S]+upload-artifact/)
-  assert.doesNotMatch(publish, /:latest\b/)
-  assert.match(publish, /packages: write/)
-  assert.match(publish, /--preserve-digests/)
+  assert.doesNotMatch(buildJob, /packages: write/)
+  assert.match(buildJob, /verify-alpine\.sh[\s\S]+upload-artifact/)
+  assert.match(buildJob, /compare-images\.sh[\s\S]+upload-artifact/)
+  assert.doesNotMatch(publishJob, /:latest\b(?!-alpine)/)
+  assert.match(publishJob, /packages: write/)
+  assert.match(publishJob, /--preserve-digests/)
 })
 
 // 直接执行发布步骤，替换镜像仓库接口，不登录也不写入远端。
 function publish(result, tag = 'v1.2.3-alpine', ref = main, pr = '', overrides = {}) {
-  const workflow = readFileSync('.github/workflows/Builds-derpinchina-alpine.yml', 'utf8').replaceAll('\r\n', '\n')
-  const step = workflow.split('  publish:\n')[1].split('        run: |\n')[1].split('\n      - ')[0]
+  const step = pushStep.split('        run: |\n')[1]
   return spawnSync('bash', ['-c', `
     RUNNER_TEMP=$(mktemp -d)
     GITHUB_OUTPUT="$RUNNER_TEMP/output"
@@ -128,6 +130,71 @@ test('Alpine 只在主线按摘要发布，检查到正式标签时不再复制'
     reuse('exists', 'v1.2.3-alpine-test', dev), reuse('exists', 'v1.2.3-pr7-alpine', '', '7')]) {
     assert.notEqual(rejected.status, 0)
     assert.equal(rejected.stdout, '')
+  }
+})
+
+test('Alpine 在主线串行维护 latest-alpine，已有版本也可跳过归档直接补标', () => {
+  const download = publishSteps.find(step => step.includes('actions/download-artifact@'))
+  assert.doesNotMatch(publishConfig, /outputs\.exists/)
+  assert.match(publishConfig, /contents: read/)
+  assert.match(publishConfig, /group: .*github\.ref == 'refs\/heads\/main' && 'release'/)
+  assert.match(publishConfig, /queue: max/)
+  assert.ok(download.includes("if: needs.build.outputs.exists != 'true' && needs.build.outputs.digest == ''"))
+  assert.ok(pushStep.includes("if: needs.build.outputs.exists != 'true'"))
+  assert.ok(latestStep.includes("if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'\n"))
+  assert.ok(publishSteps.indexOf(pushStep) < publishSteps.indexOf(latestStep))
+})
+
+// 运行实际补标步骤，模拟主线构建文件和 GHCR 的标签、清单及写入结果。
+function updateLatest(overrides = {}) {
+  return spawnSync('bash', ['-c', `
+    # 只读取主线 Alpine 版本。
+    gh() {
+      [[ $* == *"repos/$GITHUB_REPOSITORY/contents/Dockerfile-alpine?ref=main" ]] || return 1
+      echo "ARG DERP_VERSION=$MAIN_VERSION"
+    }
+    # 记录写入操作，清单不可读时禁止覆盖标签。
+    skopeo() {
+      case "$1" in
+        list-tags) echo "$TAGS" ;;
+        inspect)
+          if [[ $* == *:latest-alpine ]]; then
+            if [[ $LATEST == denied ]]; then return 1; fi
+            echo "$LATEST"
+          else
+            echo current
+          fi ;;
+        copy) echo "$*" ;;
+        *) return 1 ;;
+      esac
+    }
+    ${latestStep.split('        run: |\n')[1]}
+  `], { encoding: 'utf8', env: {
+    ...process.env, GITHUB_REPOSITORY: repo, GITHUB_STEP_SUMMARY: '/dev/null', OWNER: 'NEANC',
+    TAG: 'v1.2.3-alpine', MAIN_VERSION: version, LATEST: 'old',
+    TAGS: '{"Tags":["v1.2.3-alpine","latest-alpine","latest","v1.2.10","v2.0.0-pr7-alpine","v2.0.0-alpine-test"]}',
+    ...overrides,
+  } })
+}
+
+test('latest-alpine 只从正式镜像按原摘要补建或更新，清单不可读时中止', () => {
+  const image = 'docker://ghcr.io/neanc/derpin-china'
+  for (const args of [{ TAGS: '{"Tags":["v1.2.3-alpine","latest"]}' }, {}]) {
+    const result = updateLatest(args)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout, 'copy --all --preserve-digests ' + image + ':v1.2.3-alpine ' + image + ':latest-alpine\n')
+  }
+  const denied = updateLatest({ LATEST: 'denied' })
+  assert.notEqual(denied.status, 0)
+  assert.equal(denied.stdout, '')
+})
+
+test('相同清单、主线版本变化或已有更高 Alpine 版本时不改动 latest-alpine', () => {
+  for (const args of [{ LATEST: 'current' }, { MAIN_VERSION: 'v1.2.4' },
+    { TAGS: '{"Tags":["v1.2.3-alpine","v1.2.10-alpine"]}' }]) {
+    const result = updateLatest(args)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout, '')
   }
 })
 

@@ -126,18 +126,20 @@ jobs:
     needs: build
     if: >-
       needs.build.outputs.publish == 'true' &&
-      needs.build.outputs.exists != 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read
       packages: write
+    # 各正式版本共用 latest-alpine，预览和测试镜像仍按标签隔离。
     concurrency:
-      group: alpine-publish-${{ needs.build.outputs.tag }}
+      group: alpine-publish-${{ github.ref == 'refs/heads/main' && 'release' || needs.build.outputs.tag }}
       cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/download-artifact@v8
-        if: needs.build.outputs.digest == ''
+        if: needs.build.outputs.exists != 'true' && needs.build.outputs.digest == ''
         with:
           name: alpine-image
           path: ${{ runner.temp }}/candidate
@@ -151,6 +153,7 @@ jobs:
 
       - name: 发布已验证的镜像，保留已有正式标签
         id: push
+        if: needs.build.outputs.exists != 'true'
         env:
           OWNER: ${{ github.repository_owner }}
           TAG: ${{ needs.build.outputs.tag }}
@@ -186,6 +189,34 @@ jobs:
             [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
             echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: 为主线最高正式版本补建或更新 latest-alpine
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          OWNER: ${{ github.repository_owner }}
+          TAG: ${{ needs.build.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="docker://ghcr.io/${OWNER,,}/derpin-china"
+          current=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/Dockerfile-alpine?ref=main" |
+            sed -n 's/^ARG DERP_VERSION=//p')
+          tags=$(skopeo list-tags "$image" | jq -br '.Tags[]')
+          newest=$(printf '%s\n' "$TAG" "$tags" | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+-alpine' | sort -V | tail -1)
+          if [[ $TAG != "${current}-alpine" ]] || [[ $TAG != "$newest" ]]; then
+            echo "历史版本 $TAG，保留 latest-alpine。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if grep -Fxq latest-alpine <<< "$tags"; then
+            official=$(skopeo inspect --raw "$image:$TAG" | sha256sum)
+            latest=$(skopeo inspect --raw "$image:latest-alpine" | sha256sum)
+            if [[ $official == "$latest" ]]; then
+              echo "latest-alpine 已指向 $TAG，跳过推送。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          skopeo copy --all --preserve-digests "$image:$TAG" "$image:latest-alpine"
+          echo "已更新 latest-alpine 至 $TAG" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'pull_request'
