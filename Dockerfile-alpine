@@ -9,7 +9,7 @@ SHELL ["/bin/ash", "-o", "pipefail", "-c"]
 RUN test "$TARGETPLATFORM" = linux/amd64 \
     && apk add --no-cache --no-logfile git gcc musl-dev
 
-ARG DERP_VERSION=v1.106.5
+ARG DERP_VERSION=v1.106.6
 ARG DERP_COMMIT
 
 # 标注标签指向标签对象，检出后用真实提交与 CI 解析的发布记录核对。
