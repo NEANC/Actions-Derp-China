@@ -2,9 +2,9 @@ name: 自动构建:Derpin-China-new
 
 # 支持上海时区每周一零点定时执行，以及手动触发。
 on:
-  schedule:
-    - cron: '0 0 * * 1'
-      timezone: Asia/Shanghai
+  # schedule:
+  #  - cron: '0 0 * * 1'
+  #    timezone: Asia/Shanghai
   workflow_dispatch:
 
 # 令牌仅授予读取仓库内容和向 GHCR 写入镜像包的权限。
