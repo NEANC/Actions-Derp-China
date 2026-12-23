@@ -58,8 +58,10 @@ function run(step, overrides = {}) {
   const command = workflow.split('        run: |\n').find(part => part.includes(step))
   assert.ok(command, step)
   return spawnSync('bash', ['-c', `
-    GITHUB_OUTPUT=$(mktemp)
-    trap 'cat "$GITHUB_OUTPUT"; rm -f "$GITHUB_OUTPUT"' EXIT
+    RUNNER_TEMP=$(mktemp -d)
+    GITHUB_OUTPUT="$RUNNER_TEMP/output"
+    touch "$GITHUB_OUTPUT"
+    trap 'cat "$GITHUB_OUTPUT"; rm -f "$GITHUB_OUTPUT" "$RUNNER_TEMP/image.digest"; rmdir "$RUNNER_TEMP"' EXIT
     # 只返回主分支的构建文件。
     gh() {
       [[ $* == *"contents/Dockerfile?ref=main"* ]] || return 1
@@ -72,7 +74,9 @@ function run(step, overrides = {}) {
           if [[ $ERROR ]]; then echo "$ERROR" >&2; return 1; fi
           if [[ $* == *:latest ]]; then echo "$LATEST"; else echo "current"; fi ;;
         list-tags) echo "$TAGS" ;;
-        copy) echo "$*" ;;
+        copy)
+          if [[ $2 == --digestfile ]]; then printf %s "$PUSHED" > "$3"; fi
+          echo "$*" ;;
         *) return 1 ;;
       esac
     }
@@ -80,7 +84,7 @@ function run(step, overrides = {}) {
   `], { encoding: 'utf8', env: {
     ...process.env, GITHUB_REF: main, GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: 'push',
     GITHUB_STEP_SUMMARY: '/dev/null', GH_TOKEN: 'local', GITHUB_ACTOR: 'tester',
-    RUNNER_TEMP: '/tmp', OWNER: 'NEANC', TAG: tag, PR: '', HEAD_SHA: sha,
+    OWNER: 'NEANC', TAG: tag, PR: '', HEAD_SHA: sha, PUSHED: 'sha256:' + 'd'.repeat(64),
     MAIN_VERSION: tag, ERROR: '', EXISTS: 'false', LATEST: 'current',
     TAGS: '{"Tags":["v1.106.4","latest","v1.106.10-alpine","v1.107.0-pr1-abc1234"]}', ...overrides,
   } })
@@ -112,7 +116,9 @@ test('Debian 发布保留已有版本，允许单独补齐 latest，历史补跑
     assert.doesNotMatch(publish({ ...historical, LATEST: 'old' }), /:latest/)
   }
   const pr = { PR: '42', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/42/merge' }
-  assert.match(publish({ ...pr, TAG: tag + '-pr42-aaaaaaa' }), /^copy .*:v1\.106\.5-pr42-aaaaaaa\n$/)
+  const preview = { ...pr, TAG: tag + '-pr42-aaaaaaa' }
+  assert.match(publish(preview), /^copy .*:v1\.106\.5-pr42-aaaaaaa\ndigest=d{64}\n$/)
+  assert.notEqual(run('skopeo list-tags', { ...preview, PUSHED: 'sha256:bad' }).status, 0)
   for (const invalid of [tag, 'latest', tag + '-pr42-bbbbbbb']) {
     assert.notEqual(run('skopeo list-tags', { ...pr, TAG: invalid }).status, 0)
   }

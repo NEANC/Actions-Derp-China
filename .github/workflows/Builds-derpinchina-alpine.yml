@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.release.outputs.commit }}
       publish: ${{ steps.release.outputs.publish }}
     env:
       LOCAL_IMAGE: derpin-china:alpine-${{ github.run_id }}
@@ -109,6 +110,7 @@ jobs:
         with:
           name: alpine-image
           path: ${{ runner.temp }}/candidate
+          digest-mismatch: error
 
       - uses: docker/login-action@v4
         with:
@@ -117,6 +119,7 @@ jobs:
           password: ${{ github.token }}
 
       - name: 发布已验证的镜像，保留已有正式标签
+        id: push
         env:
           OWNER: ${{ github.repository_owner }}
           TAG: ${{ needs.build.outputs.tag }}
@@ -139,5 +142,18 @@ jobs:
               exit 1
             fi
           fi
-          skopeo copy --preserve-digests "dir:$RUNNER_TEMP/candidate" "docker://$target"
+          skopeo copy --preserve-digests --digestfile "$RUNNER_TEMP/image.digest" "dir:$RUNNER_TEMP/candidate" "docker://$target"
           echo "已发布 $target" >> "$GITHUB_STEP_SUMMARY"
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            digest=$(<"$RUNNER_TEMP/image.digest")
+            [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+            echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
+        with:
+          name: published-${{ needs.build.outputs.tag }}-${{ github.run_attempt }}-${{ needs.build.outputs.commit }}-${{ steps.push.outputs.digest }}
+          path: ${{ runner.temp }}/image.digest
+          if-no-files-found: error
+          retention-days: 1

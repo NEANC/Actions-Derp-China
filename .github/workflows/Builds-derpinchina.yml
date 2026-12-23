@@ -125,6 +125,7 @@ jobs:
         with:
           name: debian-image
           path: ${{ runner.temp }}
+          digest-mismatch: error
 
       - uses: docker/login-action@v4
         with:
@@ -133,6 +134,7 @@ jobs:
           password: ${{ github.token }}
 
       - name: 发布已验证版本，防止历史补跑覆盖 latest
+        id: push
         env:
           OWNER: ${{ github.repository_owner }}
           TAG: ${{ needs.build.outputs.tag }}
@@ -153,12 +155,17 @@ jobs:
             if grep -Fxq "$TAG" <<< "$tags"; then EXISTS=true; fi
           fi
           if [[ $EXISTS != true ]]; then
-            skopeo copy "docker-archive:$RUNNER_TEMP/debian.tar" "$image:$TAG"
+            skopeo copy --digestfile "$RUNNER_TEMP/image.digest" "docker-archive:$RUNNER_TEMP/debian.tar" "$image:$TAG"
             echo "已发布 ${image#docker://}:$TAG" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "保留已有正式标签 $TAG。" >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then exit 0; fi
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            digest=$(<"$RUNNER_TEMP/image.digest")
+            [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+            echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # 仅当前 main 的最高正式版本能更新 latest，重跑可补齐上次中断的发布。
           current=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/Dockerfile?ref=main" |
@@ -178,3 +185,11 @@ jobs:
           fi
           skopeo copy --all --preserve-digests "$image:$TAG" "$image:latest"
           echo "已更新 latest 至 $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request'
+        with:
+          name: published-${{ needs.build.outputs.tag }}-${{ github.run_attempt }}-${{ steps.push.outputs.digest }}
+          path: ${{ runner.temp }}/image.digest
+          if-no-files-found: error
+          retention-days: 1
