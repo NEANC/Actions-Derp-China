@@ -1,9 +1,9 @@
 # Actions Derp China
 
 > [!NOTE]
-> GitHub Actions 工作流定时在北京时间每周一 00:00 自动追踪并在构建镜像后推送到 GitHub Packages 中
+> 不再提供 [lansepeach/Derp-China-new](https://github.com/lansepeach/Derp-China-new) 的镜像构建
 
-本项目使用 GitHub Actions 工作流自动构建 本库与 [lansepeach/Derp-China-new](https://github.com/lansepeach/Derp-China-new) 的镜像，免去本地构建环节。
+本项目使用 Renovate 自动检查版本并触发 GitHub Actions 工作流构建镜像，免去本地构建环节。
 
 ---
 
@@ -14,29 +14,28 @@
 ---
 
 > [!IMPORTANT]
-> 使用 Tailscale 版本号作为对应构建镜像的版本号，当 Tailscale 更新版本后，在下周一自动更新并推送
+> Alpine 属于实验性，若有问题请提交 ISSUE
 
-## 镜像说明与版本说明
+## 镜像说明
 
-修改了 `Dockerfile` 所使用的系统，用于追踪最新的 Tailscale ，缺点是镜像大小会增加。  
-将 `@main` 替换为 `@latest` ，以获取对应 Tailscale 的 derper 版本。  
-使用环境变量配置版本号，方便构建时指定版本：`docker build --build-arg DERP_VERSION=vx.x.x`
-
-| 镜像名                        | 基于   | 镜像压缩后大小 | 解压后分层大小 | 说明                                                                               |
-| ----------------------------- | ------ | -------------- | ---------------- | ---------------------------------------------------------------------------------- |
-| `lansepeach/derpin-china-new` | Alpine | ≈ 35 MB        | ≈ 120 MB         | 基于[lansepeach/Derp-China-new](https://github.com/lansepeach/Derp-China-new) 构建 |
-| `derpin-china`                | Debian | ≈ 85 MB        | ≈ 300 MB         | 本库构建，用于实时追踪最新版本的 Tailscale                                         |
-
-Ps. `@main` 不是正式版本，当前自动构建策略不是每周打包，而是有 Tailscale 新版本后才会在下周一打包，所以使用 `@latest` 获取正式稳定版本。
+| 镜像基底 | 对应标签                                   | 镜像压缩后大小 | 解压后分层大小 |
+| -------- | ------------------------------------------ | -------------- | -------------- |
+| Debian   | `ghcr.io/neanc/derpin-china:latest`        | ≈ 85 MB        | ≈ 300 MB       |
+| Alpine   | `ghcr.io/neanc/derpin-china:latest-alpine` | ≈ 30 MB        | ≈ 70 MB        |
 
 ---
 
 ## 用法
 
+> [!TIP]
+> 请自行决定是使用镜像内的 Tailscale 还是挂载系统内的 Tailscale
+
 ### 1. 本地安装 Tailscale
 
-通过控制台获取带密钥的 [安装脚本](https://login.tailscale.com/admin/machines/new-linux)，后在本机运行，安装并登陆 Tailscale，确保本机能正常使用 Tailscale 网络。  
-若不想在本机安装 Tailscale，请激活 `.env` 中的 `TAILSCALE_AUTH_KEY` 变量，并配置对应密钥，并注释/删除 `docker-compose.yml` 中的 `/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock` 变量。
+通过控制台获取带密钥的 [安装脚本](https://login.tailscale.com/admin/machines/new-linux)，后在主机运行该脚本，脚本会自动安装并登陆 Tailscale，请确保主机能正常使用 Tailscale 网络再进行下一步。
+
+PS. 若不想在本机安装 Tailscale，请激活 `.env` 中的 `TAILSCALE_AUTH_KEY` 变量，并配置对应密钥，
+并注释/删除 `docker-compose.yml` 中的 `/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock` 变量。
 
 <details>
 <summary>
@@ -79,14 +78,8 @@ tailscale up --auth-key="你的key"
 
 ### 2. 部署容器
 
-> [!NOTE]
-> `docker-compose.yml` 中使用的镜像为 `ghcr.io/neanc/lansepeach/derpin-china-new:latest`，  
-> 若需要使用 `ghcr.io/neanc/derpin-china:latest`，请自行修改。
-
 > [!IMPORTANT]
-> 本教程不使用 `lansepeach/Derp-China-new` 镜像内的 Tailscale；  
-> 此镜像内的 Tailscale 受限于 Alpine，无法实时追踪最新版本，  
-> 若无法更新可能会在后续的维护中会出问题。
+> 若要通过 Tailscale 访问服务器请挂载系统 Tailscale
 
 ```bash
 # 拉取仓库
@@ -260,47 +253,47 @@ location ^~ / {
 
 ```json
 {
-	"derpMap": {
-		"OmitDefaultRegions": false, // false 可以设置为 true，这样不会下发官方的 derper 节点，测试时可以考虑打开，不推荐完全关闭
-		"Regions": {
-			"910": {
-				"RegionID": 910,             // tailscale 900-999 是保留给自定义 derper 的，与上方类标识符必须一致
-				"RegionCode": "阿里云",      // 在 tailscale netcheck 显示的缩写，支持中文
-				"RegionName": "AliYunderp", // 在 tailscale netcheck 显示的全名，支持中文
-				"Nodes": [
-					{
-					 "Name": "AliYunderp",                // 节点名称，不建议使用中文，没找到对应显示
-					 "RegionID": 910,                    // 必须和上面的 RegionID 一致
-					 "HostName": "derp.example.com",    // 替换为你的域名
-					 "DERPPort": 443,                  // DERP 服务端口；使用反代到443可无视
-					 "STUNPort": 3478,                // STUN 端口，与 .env 中配置一致
-					 "IPv4": "192.168.1.1",          // VPS公网IP地址，可不配置
-					 "IPv6": "2001:db8::1",         // VPS公网IPv6地址，可不配置
-					 // "InsecureForTests": true,  // 客户端不校验证书
-					},
-				],
-			},
-			// 若部署有多个 derper 节点可以继续添加，未正常配置不会被使用，但建议删除以免混淆
-			"920": {
-				"RegionID": 920,
-				"RegionCode": "腾讯云",
-				"RegionName": "TXderp",
-				"Nodes": [
-					{
-					 "Name": "TXderp",
-					 "RegionID": 920,
-					 "HostName": "derp.example.com",
-					 "DERPPort": 443,
-					 "STUNPort": 3478,
-					 "IPv4": "192.168.1.1",
-					 "IPv6": "2001:db8::1",
-					},
-				],
-			},
-		},
-	},
+  "derpMap": {
+    "OmitDefaultRegions": false, // false 可以设置为 true，这样不会下发官方的 derper 节点，测试时可以考虑打开，不推荐完全关闭
+    "Regions": {
+      "910": {
+        "RegionID": 910, // tailscale 900-999 是保留给自定义 derper 的，与上方类标识符必须一致
+        "RegionCode": "阿里云", // 在 tailscale netcheck 显示的缩写，支持中文
+        "RegionName": "AliYunderp", // 在 tailscale netcheck 显示的全名，支持中文
+        "Nodes": [
+          {
+            "Name": "AliYunderp", // 节点名称，不建议使用中文，没找到对应显示
+            "RegionID": 910, // 必须和上面的 RegionID 一致
+            "HostName": "derp.example.com", // 替换为你的域名
+            "DERPPort": 443, // DERP 服务端口；使用反代到443可无视
+            "STUNPort": 3478, // STUN 端口，与 .env 中配置一致
+            "IPv4": "192.168.1.1", // VPS公网IP地址，可不配置
+            "IPv6": "2001:db8::1" // VPS公网IPv6地址，可不配置
+            // "InsecureForTests": true,  // 客户端不校验证书
+          }
+        ]
+      },
+      // 若部署有多个 derper 节点可以继续添加，未正常配置不会被使用，但建议删除以免混淆
+      "920": {
+        "RegionID": 920,
+        "RegionCode": "腾讯云",
+        "RegionName": "TXderp",
+        "Nodes": [
+          {
+            "Name": "TXderp",
+            "RegionID": 920,
+            "HostName": "derp.example.com",
+            "DERPPort": 443,
+            "STUNPort": 3478,
+            "IPv4": "192.168.1.1",
+            "IPv6": "2001:db8::1"
+          }
+        ]
+      }
+    }
+  }
 
-// 下方配置不变
+  // 下方配置不变
 }
 ```
 
