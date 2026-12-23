@@ -4,6 +4,15 @@ import test from 'node:test'
 
 const config = JSON.parse(readFileSync('renovate.json', 'utf8'))
 
+test('Renovate 关闭依赖面板与告警 Issue，更新 PR 无需面板审批', () => {
+  assert.deepEqual(config.extends, ['config:recommended', ':disableDependencyDashboard'])
+  assert.deepEqual(config.suppressNotifications, ['configErrorIssue', 'missingCredentialsError'])
+  for (const rule of [config, ...config.packageRules]) {
+    assert.notEqual(rule.dependencyDashboardApproval, true)
+    assert.notEqual(rule.prCreation, 'approval')
+  }
+})
+
 test('Renovate 以官方 Bookworm amd64 包同步管理两份 Dockerfile，保留 v 前缀', () => {
   assert.equal(config.forkProcessing, 'enabled')
   assert.ok(config.enabledManagers.includes('custom.regex'))
