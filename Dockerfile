@@ -1,5 +1,5 @@
 # 两个阶段共用同一正式版本，支持 --build-arg DERP_VERSION=vX.Y.Z。
-ARG DERP_VERSION=v1.106.5
+ARG DERP_VERSION=v1.106.6
 
 FROM golang:latest AS builder
 WORKDIR /src
