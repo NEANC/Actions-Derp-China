@@ -101,7 +101,7 @@ Debian 正式发布串行执行。只有目标版本等于 `main` 的固定版�
 flowchart TD
     A["核对版本与上游提交"] --> B{"运行来源"}
     B -->|main 推送或派发| C{"正式标签与复用检查"}
-    C -->|已存在| D["保留正式镜像，成功结束"]
+    C -->|已存在| D["保留正式镜像，跳过构建"]
     C -->|可复用| E["按摘要选取 PR 镜像"]
     C -->|需重建| F["测试并构建镜像和探针"]
     B -->|PR 或指定开发分支| F
@@ -113,7 +113,13 @@ flowchart TD
     I -->|开发分支| L["推送测试标签"]
     I -->|main| M["复查并补齐正式标签"]
     E --> M
+    D --> N{"是主线当前最高 Alpine 版本？"}
+    M --> N
+    N -->|否| O["保留 latest-alpine"]
+    N -->|是| P["按需更新 latest-alpine"]
 ```
+
+Alpine 正式发布串行执行。只有版本与 `main` 的 `Dockerfile-alpine` 一致，且为 GHCR 中最高的 `vX.Y.Z-alpine` 正式版时，才会更新 `latest-alpine`。如果版本标签已存在，工作流直接沿用该镜像补齐 `latest-alpine`。两个标签的清单摘要相同时跳过推送。
 
 ### 两种镜像的标签
 
@@ -123,7 +129,7 @@ flowchart TD
 | --- | --- | --- |
 | 可发布的同仓 PR | `vX.Y.Z-pr42-abcdef0` | `vX.Y.Z-pr42-alpine` |
 | 正式发布 | `vX.Y.Z` | `vX.Y.Z-alpine` |
-| 最新版 | `latest` | 无 |
+| 最新版 | `latest` | `latest-alpine` |
 | 指定开发分支 | 无 | `vX.Y.Z-alpine-test` |
 
 ## 独立上游镜像
